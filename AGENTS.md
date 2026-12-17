@@ -37,7 +37,7 @@ Write rules about HOW to work. Do not write features here: features go in specs.
 ## 6. LangChain rules
 <!-- Example: use create_agent and middleware from LangChain 1.x. Check the official docs, not old tutorials. -->
 - Use only LangChain 1.x (`create_agent` and middleware); never use `AgentExecutor`, `initialize_agent`, or `LLMChain`.
-- Do not set `temperature` on the model; keep Gemini 3's default (`1.0`).
+- Use the `groq:` provider via `langchain-groq` (`init_chat_model` or `ChatGroq`), and do not set `temperature` unnecessarily.
 - Follow the official LangChain 1.x docs rather than older tutorials.
 
 ## 7. Guardrail and security rules
