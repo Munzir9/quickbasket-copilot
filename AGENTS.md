@@ -7,7 +7,9 @@ Write rules about HOW to work. Do not write features here: features go in specs.
 
 ## 1. About the project
 <!-- 2 or 3 lines: what is this app, and who uses it? -->
-Write here
+- An AI support copilot built with LangChain for QuickBasket (Karachi online grocery and home store) staff.
+- It looks up real order and product data with tools, follows refund rules in code, defends against jailbreaks, and logs every event.
+- It always asks a staff member for approval before issuing any refund.
 
 ## 2. Tech and folders
 - Python 3.12 or 3.13, with uv or pip (write which one you use). LangChain 1.x (`create_agent`, tools, middleware). Tests with pytest.
