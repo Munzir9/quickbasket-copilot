@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from langchain.agents import create_agent
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 
+from copilot.config import store_today
 from copilot.store import Store
 
 TOOL_NAMES: list[str] = [
@@ -126,5 +129,19 @@ def build_agent(
     checkpointer: Any = None,
     log_path: str = "logs/copilot.jsonl",
 ) -> Any:
-    """Build the QuickBasket support agent with tools, memory, and logging middleware."""
-    raise NotImplementedError
+    """Build a LangChain 1.x support agent with 5 tools and per-thread memory.
+
+    model: the chat model supplied by the caller; this function never creates one.
+    store: the Store whose methods the tools call.
+    checkpointer: optional LangGraph checkpointer; InMemorySaver is used when None.
+    log_path: kept for the logging task; no logging middleware is added here yet.
+    """
+    if checkpointer is None:
+        checkpointer = InMemorySaver()
+
+    return create_agent(
+        model=model,
+        tools=make_tools(store),
+        system_prompt=build_system_prompt(store_today()),
+        checkpointer=checkpointer,
+    )
