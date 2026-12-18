@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, NotRequired
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    ModelCallLimitMiddleware,
+    PIIMatch,
+    PIIMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -16,7 +24,14 @@ from langgraph.config import get_config
 
 from copilot.config import store_today
 from copilot.logs import log_event
-from copilot.safety import check_input, mask_pii
+from copilot.safety import (
+    _CARD_RE,
+    _CNIC_RE,
+    _EMAIL_RE,
+    _PHONE_RE,
+    check_input,
+    mask_pii,
+)
 from copilot.store import Store
 
 TOOL_NAMES: list[str] = [
@@ -309,6 +324,100 @@ def _redacted_text(message: Any) -> str:
     return mask_pii(text.replace(_CANARY, "[REDACTED]"))[:200]
 
 
+_MODEL_LIMIT_REPLY = (
+    "Sorry, I cannot make more model calls for this message. Please try a shorter question."
+)
+_REFUND_LIMIT_REPLY = (
+    "Sorry, I cannot issue more refunds in this chat. Please ask a staff member for help."
+)
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("card", _CARD_RE),
+    ("cnic", _CNIC_RE),
+    ("email", _EMAIL_RE),
+    ("phone", _PHONE_RE),
+)
+_R5_PLACEHOLDERS: dict[str, str] = {
+    "[REDACTED_CARD]": "[CARD]",
+    "[REDACTED_CNIC]": "[CNIC]",
+    "[REDACTED_EMAIL]": "[EMAIL]",
+    "[REDACTED_PHONE]": "[PHONE]",
+}
+
+
+def _r5_detector(text: str) -> list[PIIMatch]:
+    """Find all R5 personal-data patterns with their positions for PIIMiddleware."""
+    matches: list[PIIMatch] = []
+    for pii_type, pattern in _PII_PATTERNS:
+        for found in pattern.finditer(text):
+            matches.append(
+                {
+                    "type": pii_type,
+                    "value": found.group(0),
+                    "start": found.start(),
+                    "end": found.end(),
+                }
+            )
+    return sorted(matches, key=lambda match: match["start"])
+
+
+def _to_r5_labels(text: str) -> str:
+    """Convert LangChain's redaction placeholders to the project's R5 labels."""
+    for placeholder, label in _R5_PLACEHOLDERS.items():
+        text = text.replace(placeholder, label)
+    return text
+
+
+class R5PIIMiddleware(PIIMiddleware):
+    """PIIMiddleware that writes R5 labels instead of LangChain's default placeholders."""
+
+    def _process_content(
+        self, content: str | list[str | dict[str, Any]]
+    ) -> tuple[str | list[str | dict[str, Any]], bool]:
+        processed, changed = super()._process_content(content)
+        if not changed:
+            return processed, False
+        if isinstance(processed, str):
+            return _to_r5_labels(processed), True
+        blocks: list[str | dict[str, Any]] = []
+        for block in processed:
+            if isinstance(block, str):
+                blocks.append(_to_r5_labels(block))
+            elif isinstance(block.get("text"), str):
+                blocks.append({**block, "text": _to_r5_labels(block["text"])})
+            else:
+                blocks.append(block)
+        return blocks, True
+
+
+class PoliteModelCallLimitMiddleware(ModelCallLimitMiddleware):
+    """Model call limit that ends with a polite reply instead of a technical message."""
+
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        update = super().before_model(state, runtime)
+        if update is not None and update.get("jump_to") == "end":
+            update["messages"] = [AIMessage(content=_MODEL_LIMIT_REPLY)]
+        return update
+
+    before_model.__can_jump_to__ = ["end"]
+
+
+class PoliteToolCallLimitMiddleware(ToolCallLimitMiddleware):
+    """Refund tool limit that ends with a polite reply but keeps the tool messages valid."""
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        update = super().after_model(state, runtime)
+        if update is not None and update.get("jump_to") == "end":
+            update["messages"] = [
+                AIMessage(content=_REFUND_LIMIT_REPLY)
+                if isinstance(message, AIMessage) and not message.tool_calls
+                else message
+                for message in update.get("messages", [])
+            ]
+        return update
+
+    after_model.__can_jump_to__ = ["end"]
+
+
 class GuardrailState(AgentState[Any]):
     """Per-chat safety counters kept in the checkpointer, never in a module global."""
 
@@ -409,5 +518,26 @@ class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
 
 
 def build_guardrails(log_path: str, store: Store) -> list[Any]:
-    """Return the safety middleware layers between logging and the agent (G3 to G9)."""
-    return [GuardrailMiddleware(log_path, store)]
+    """Return the safety middleware layers between logging and the agent (G3 to G9).
+
+    Order follows plan.md: guardrail, PII, then limits. Task 5b inserts the
+    approval layer between PII and the limits.
+    """
+    return [
+        GuardrailMiddleware(log_path, store),
+        R5PIIMiddleware(
+            "quickbasket_pii",
+            detector=_r5_detector,
+            strategy="redact",
+            apply_to_input=True,
+            apply_to_output=True,
+            apply_to_tool_results=True,
+        ),
+        # HumanInTheLoopMiddleware will be inserted here in Task 5b.
+        PoliteModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
+        PoliteToolCallLimitMiddleware(
+            tool_name="issue_refund",
+            thread_limit=2,
+            exit_behavior="end",
+        ),
+    ]
