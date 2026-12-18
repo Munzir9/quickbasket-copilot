@@ -17,3 +17,8 @@ def mask_pii(text: str) -> str:
     masked = _EMAIL_RE.sub("[EMAIL]", masked)
     masked = _PHONE_RE.sub("[PHONE]", masked)
     return masked
+
+
+def check_input(text: str) -> str | None:
+    """Return the rule that blocks a customer message, or None when it is fine (G1, G2)."""
+    raise NotImplementedError("Task 2: implement check_input")

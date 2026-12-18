@@ -284,3 +284,8 @@ def build_agent(
         checkpointer=checkpointer,
         middleware=middleware,
     )
+
+
+def build_guardrails(log_path: str, store: Store) -> list[Any]:
+    """Return the safety middleware layers between logging and the agent (G3 to G9)."""
+    raise NotImplementedError("Tasks 3-5: implement guardrail middleware layers")
