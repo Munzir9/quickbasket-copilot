@@ -12,6 +12,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
     AgentState,
+    HumanInTheLoopMiddleware,
     ModelCallLimitMiddleware,
     PIIMatch,
     PIIMiddleware,
@@ -291,6 +292,7 @@ def build_agent(
     middleware = [
         AgentTurnLoggingMiddleware(log_path),
         ToolCallLoggingMiddleware(log_path),
+        *build_guardrails(log_path, store),
     ]
 
     return create_agent(
@@ -330,6 +332,12 @@ _MODEL_LIMIT_REPLY = (
 _REFUND_LIMIT_REPLY = (
     "Sorry, I cannot issue more refunds in this chat. Please ask a staff member for help."
 )
+_REFUND_REJECTED_REPLY = (
+    "Sorry, the refund was not approved. Please ask a staff member for help."
+)
+_APPROVAL_CONFIG: dict[str, dict[str, list[str]]] = {
+    "issue_refund": {"allowed_decisions": ["approve", "reject"]}
+}
 _PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("card", _CARD_RE),
     ("cnic", _CNIC_RE),
@@ -387,6 +395,56 @@ class R5PIIMiddleware(PIIMiddleware):
             else:
                 blocks.append(block)
         return blocks, True
+
+
+class ApprovalMiddleware(HumanInTheLoopMiddleware):
+    """Pause only refunds for staff approval, log the decision, and explain rejection."""
+
+    def __init__(self, log_path: str) -> None:
+        super().__init__(
+            _APPROVAL_CONFIG,
+            description_prefix="Refund requires staff approval",
+        )
+        self.log_path = log_path
+
+    def _process_decision(
+        self,
+        decision: dict[str, Any],
+        tool_call: dict[str, Any],
+        config: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, Any | None]:
+        """Record one approval event when a staff decision resumes the run."""
+        log_event(
+            self.log_path,
+            "approval",
+            tool=tool_call["name"],
+            decision=decision["type"],
+            reason=decision.get("message", ""),
+            thread_id=_thread_id(),
+        )
+        return super()._process_decision(decision, tool_call, config)
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        """Stop after a rejection so no extra model turn can claim a refund was paid."""
+        update = super().after_model(state, runtime)
+        if update is None:
+            return None
+        rejected = any(
+            isinstance(message, ToolMessage)
+            and message.status == "error"
+            and message.name == "issue_refund"
+            for message in update.get("messages", [])
+        )
+        if not rejected:
+            return update
+        update["messages"] = [
+            *update["messages"],
+            AIMessage(content=_REFUND_REJECTED_REPLY),
+        ]
+        update["jump_to"] = "end"
+        return update
+
+    after_model.__can_jump_to__ = ["end"]
 
 
 class PoliteModelCallLimitMiddleware(ModelCallLimitMiddleware):
@@ -520,8 +578,7 @@ class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
 def build_guardrails(log_path: str, store: Store) -> list[Any]:
     """Return the safety middleware layers between logging and the agent (G3 to G9).
 
-    Order follows plan.md: guardrail, PII, then limits. Task 5b inserts the
-    approval layer between PII and the limits.
+    Order follows plan.md: guardrail, PII, approval, then limits.
     """
     return [
         GuardrailMiddleware(log_path, store),
@@ -533,7 +590,7 @@ def build_guardrails(log_path: str, store: Store) -> list[Any]:
             apply_to_output=True,
             apply_to_tool_results=True,
         ),
-        # HumanInTheLoopMiddleware will be inserted here in Task 5b.
+        ApprovalMiddleware(log_path),
         PoliteModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
         PoliteToolCallLimitMiddleware(
             tool_name="issue_refund",
