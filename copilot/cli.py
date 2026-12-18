@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from langgraph.types import Command
+
 from copilot.agent import build_agent
 from copilot.config import get_model, store_today
 from copilot.logs import summarize_logs
@@ -45,31 +47,112 @@ def _message_text(message: Any) -> str:
     return str(content)
 
 
-def _run_turn(agent: Any, text: str, thread_id: str) -> None:
-    """Stream tool steps, then print the final reply only after the run ends."""
-    config = {"configurable": {"thread_id": thread_id}}
+def _safe_input(prompt: str) -> str:
+    """Read one staff answer; an ended session is treated as no answer."""
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt, StopIteration):
+        return ""
 
-    for chunk in agent.stream(
-        {"messages": [{"role": "user", "content": text}]},
-        config=config,
-        stream_mode="updates",
-    ):
-        for node, payload in chunk.items():
-            if node != "model" or not isinstance(payload, dict):
+
+def _pending_refund_actions(agent: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the refund calls waiting for a staff decision in this thread."""
+    state = agent.get_state(config)
+    actions: list[dict[str, Any]] = []
+    for task in getattr(state, "tasks", ()) or ():
+        for pending in getattr(task, "interrupts", ()) or ():
+            value = getattr(pending, "value", None)
+            if not isinstance(value, dict):
                 continue
-            for message in payload.get("messages", []):
+            for action in value.get("action_requests", []):
+                if isinstance(action, dict) and action.get("name") == "issue_refund":
+                    actions.append(action)
+    return actions
+
+
+def _refund_amount(args: dict[str, Any], store: Store | None) -> Any:
+    """Ask the store for the eligible amount; it owns all money rules."""
+    if store is not None:
+        try:
+            check = store.check_refund(
+                str(args.get("order_id", "")),
+                str(args.get("sku", "")),
+                str(args.get("reason", "")),
+            )
+            return check.get("amount", 0)
+        except Exception:
+            return "?"
+    return args.get("amount", "?")
+
+
+def _ask_decision(actions: list[dict[str, Any]], store: Store | None) -> list[dict[str, str]]:
+    """Show the refund details once, then collect one decision per pending call."""
+    print("Refund approval required:")
+    for action in actions:
+        args = action.get("args", {}) or {}
+        print(f"  order: {mask_pii(str(args.get('order_id', '?')))}")
+        print(f"  item: {mask_pii(str(args.get('sku', '?')))}")
+        print(f"  reason: {mask_pii(str(args.get('reason', '?')))}")
+        print(f"  amount: Rs {_refund_amount(args, store)}")
+
+    choice = _safe_input("approve or reject? ").strip().lower()
+    if choice not in {"approve", "reject"}:
+        print("No clear decision; treating this as a rejection.")
+        choice = "reject"
+
+    reason = ""
+    if choice == "reject":
+        reason = _safe_input("reason for rejection: ")
+    else:
+        reason = _safe_input("reason (optional): ")
+
+    # The approval middleware logs this exact reason when the run resumes.
+    return [{"type": choice, "message": reason} for _ in actions]
+
+
+def _stream_steps(agent: Any, config: dict[str, Any], payload: Any) -> None:
+    """Show tool progress only; never print model tokens as they arrive."""
+    for chunk in agent.stream(payload, config=config, stream_mode="updates"):
+        for node, step in chunk.items():
+            if node != "model" or not isinstance(step, dict):
+                continue
+            for message in step.get("messages", []):
                 for call in getattr(message, "tool_calls", None) or []:
                     name = call.get("name", "tool") if isinstance(call, dict) else "tool"
                     print(f"...using {name}", flush=True)
 
-    # The whole run is finished, so the reply can now be checked and printed.
+
+def _last_reply(agent: Any, config: dict[str, Any]) -> str:
+    """Return the last non-empty AI reply after the whole run has ended."""
     messages = agent.get_state(config).values.get("messages", [])
     for message in reversed(messages):
         if getattr(message, "type", None) == "ai":
             reply = _message_text(message)
             if reply:
-                print(f"copilot> {reply}")
+                return reply
+    return ""
+
+
+def _run_turn(
+    agent: Any,
+    text: str,
+    thread_id: str,
+    store: Store | None = None,
+) -> None:
+    """Run a turn, handle any approval pause, then print the final reply once."""
+    config = {"configurable": {"thread_id": thread_id}}
+    payload: Any = {"messages": [{"role": "user", "content": text}]}
+
+    while True:
+        _stream_steps(agent, config, payload)
+        actions = _pending_refund_actions(agent, config)
+        if not actions:
             break
+        payload = Command(resume={"decisions": _ask_decision(actions, store)})
+
+    reply = _last_reply(agent, config)
+    if reply:
+        print(f"copilot> {reply}")
 
 
 def run_chat(log_path: str | None = None) -> int:
@@ -106,7 +189,7 @@ def run_chat(log_path: str | None = None) -> int:
             continue
 
         try:
-            _run_turn(agent, text, thread_id)
+            _run_turn(agent, text, thread_id, store)
         except Exception as exc:
             print(f"Sorry, something went wrong: {_short_error(exc)}")
 
