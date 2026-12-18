@@ -9,4 +9,4 @@
 - [x] 3 (R1–R6, R18): Implement `normalize_order_id(text)` and `Store` data loading, `get_order(order_id)`, and `find_products(query)` | Files: `copilot/store.py` | Done when: `test_R1*` to `test_R6*` tests pass
 - [x] 4 (R7–R14, R18): Implement `check_refund(order_id, sku, reason)`, `issue_refund(order_id, sku, reason)`, and `list_refunds()` | Files: `copilot/store.py` | Done when: `test_R7*` to `test_R14*` tests pass
 - [x] 5 (R15–R18): Implement `create_ticket(summary, category, priority, order_id=None)` and `list_tickets()` | Files: `copilot/store.py` | Done when: all tests in `tests/test_store.py` pass
-- [ ] Last: run `uv run pytest`, set the spec status to Done | Done when: all tests are green
+- [x] Last: run `uv run pytest`, set the spec status to Done | Done when: all tests are green
