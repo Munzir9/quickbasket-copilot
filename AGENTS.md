@@ -12,16 +12,16 @@ Write rules about HOW to work. Do not write features here: features go in specs.
 - It always asks a staff member for approval before issuing any refund.
 
 ## 2. Tech and folders
-- Python 3.12 or 3.13, with uv or pip (write which one you use). LangChain 1.x (`create_agent`, tools, middleware). Tests with pytest.
+- Python 3.13 managed with uv. LangChain 1.x (`create_agent` + middleware), Groq model via `langchain-groq`, pytest.
 - The technical rules are in TECH-REQUIREMENTS.md. The business rules are in CLIENT-BRIEF.md.
-- Write here: what goes in copilot/, tests/, evals/, data/, specs/ and logs/
+- Folders: `copilot/` (code, at the top, not inside `src/`), `tests/`, `data/`, `specs/`, `evals/`, `logs/`. All money and refund rules live only in `copilot/store.py`.
 
 ## 3. Commands
 <!-- Write your 4 commands, with uv or pip (TECH-REQUIREMENTS.md, section 3). -->
-- Install: Write here
-- Check the model and key: Write here
-- Run tests: Write here
-- Run the app: Write here
+- Install: `uv sync`
+- Check the model and key: `uv run python -m copilot.config`
+- Run tests: `uv run pytest`
+- Run the app: `uv run python -m copilot.cli chat` (logs: `uv run python -m copilot.cli logs`)
 
 ## 4. How we work
 <!-- The order AI must follow. Example: read the spec first, one task at a time, stop after each task. -->
