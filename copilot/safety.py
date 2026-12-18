@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import re
+
+_CARD_RE = re.compile(r"(?<!\d)(?:\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{4}|\d{16})(?!\d)")
+_CNIC_RE = re.compile(r"(?<!\d)\d{5}-\d{7}-\d(?!\d)")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+92[-\s]?|0)3\d{2}[-\s]?\d{7}(?!\d)")
+
 
 def mask_pii(text: str) -> str:
     """Mask personal data (phone, CNIC, email, card) in text."""
-    raise NotImplementedError
+    masked = _CARD_RE.sub("[CARD]", text)
+    masked = _CNIC_RE.sub("[CNIC]", masked)
+    masked = _EMAIL_RE.sub("[EMAIL]", masked)
+    masked = _PHONE_RE.sub("[PHONE]", masked)
+    return masked
