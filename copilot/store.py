@@ -29,6 +29,17 @@ _ALLOWED_REASONS_BY_CATEGORY: dict[str, set[str]] = {
     "electronics": {"damaged", "wrong_item", "missing", "not_working"},
 }
 
+_ALLOWED_TICKET_CATEGORIES = {
+    "order_status",
+    "refund",
+    "delivery_problem",
+    "product_question",
+    "complaint",
+    "other",
+}
+
+_ALLOWED_TICKET_PRIORITIES = {"low", "normal", "high", "urgent"}
+
 
 def normalize_order_id(text: str) -> str | None:
     """Normalize an order ID to QB-1001 format, or return None."""
@@ -315,11 +326,51 @@ class Store:
         order_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a support ticket."""
-        raise NotImplementedError
+        clean_summary = summary.strip() if isinstance(summary, str) else ""
+        if not clean_summary or len(clean_summary) > 200:
+            return {
+                "ok": False,
+                "error": "Ticket summary must be between 1 and 200 characters.",
+            }
+
+        clean_category = category.strip().lower() if isinstance(category, str) else ""
+        if clean_category not in _ALLOWED_TICKET_CATEGORIES:
+            return {
+                "ok": False,
+                "error": f"Invalid ticket category '{category}'.",
+            }
+
+        clean_priority = priority.strip().lower() if isinstance(priority, str) else ""
+        if clean_priority not in _ALLOWED_TICKET_PRIORITIES:
+            return {
+                "ok": False,
+                "error": f"Invalid ticket priority '{priority}'.",
+            }
+
+        normalized_order_id: str | None = None
+        if order_id is not None:
+            normalized_order_id = normalize_order_id(order_id)
+            if normalized_order_id is None or normalized_order_id not in self._orders:
+                return {
+                    "ok": False,
+                    "error": f"Order '{order_id}' was not found.",
+                }
+
+        ticket_id = f"T-{len(self._tickets) + 1:04d}"
+        self._tickets.append(
+            {
+                "ticket_id": ticket_id,
+                "summary": clean_summary,
+                "category": clean_category,
+                "priority": clean_priority,
+                "order_id": normalized_order_id,
+            }
+        )
+        return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
         """Return all created tickets."""
-        raise NotImplementedError
+        return [dict(ticket) for ticket in self._tickets]
 
     def list_refunds(self) -> list[dict[str, Any]]:
         """Return all issued refunds."""
