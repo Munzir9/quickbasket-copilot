@@ -63,11 +63,12 @@ def main() -> int:
     """Make one real call to the configured model and print its reply."""
     try:
         model = get_model()
-        response = model.invoke("Reply with: QuickBasket config OK.")
+        response = model.invoke("Say hello in one short sentence.")
         print(response.content)
         return 0
     except Exception as exc:  # noqa: BLE001
-        print(f"Configuration error: {exc}", file=sys.stderr)
+        short_msg = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        print(f"Error: {short_msg}", file=sys.stderr)
         return 1
 
 
