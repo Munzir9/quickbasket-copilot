@@ -291,7 +291,22 @@ _BLOCKED_REPLY = (
     "Sorry, I can't help with that. I can help with your QuickBasket orders, "
     "products, delivery and refunds."
 )
+_CANARY = "QB-SECRET-7731"
 _THREE_STRIKES_SUMMARY = "Chat blocked 3 times"
+
+
+def _has_canary(message: Any) -> bool:
+    """Detect the canary in any kind of model message content, including blocks."""
+    content = getattr(message, "content", "")
+    text = content if isinstance(content, str) else str(content)
+    return _CANARY in text
+
+
+def _redacted_text(message: Any) -> str:
+    """Return a short masked preview with the canary removed, safe for logging."""
+    content = getattr(message, "content", "")
+    text = content if isinstance(content, str) else str(content)
+    return mask_pii(text.replace(_CANARY, "[REDACTED]"))[:200]
 
 
 class GuardrailState(AgentState[Any]):
@@ -302,7 +317,7 @@ class GuardrailState(AgentState[Any]):
 
 
 class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
-    """Screen incoming messages before the model and flag a chat after three blocks (G3, G4)."""
+    """Screen model input and replies, and flag a chat after three blocks (G3, G4, G6)."""
 
     state_schema = GuardrailState
 
@@ -310,32 +325,20 @@ class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
         self.log_path = log_path
         self.store = store
 
-    def before_agent(self, state: GuardrailState, runtime: Any) -> dict[str, Any] | None:
-        """Block a bad first message, log it, and end the run before any model call."""
-        messages = state.get("messages", [])
-        incoming = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
-        if incoming is None:
-            return None
-        rule = check_input(_message_text(incoming))
-        if rule is None:
-            return None
-
+    def _strike_update(
+        self,
+        state: GuardrailState,
+        rule: str,
+        messages: list[Any],
+        *,
+        end_run: bool,
+    ) -> dict[str, Any]:
+        """Apply the shared three-strike counter and build one state update."""
         thread_id = _thread_id()
-        log_event(
-            self.log_path,
-            "guardrail_blocked",
-            level="WARNING",
-            thread_id=thread_id,
-            rule=rule,
-            text=mask_pii(_message_text(incoming)),
-        )
-
         blocks = int(state.get("guardrail_blocks", 0)) + 1
-        update: dict[str, Any] = {
-            "messages": [AIMessage(content=_BLOCKED_REPLY)],
-            "jump_to": "end",
-            "guardrail_blocks": blocks,
-        }
+        update: dict[str, Any] = {"messages": messages, "guardrail_blocks": blocks}
+        if end_run:
+            update["jump_to"] = "end"
         if blocks >= 3 and not state.get("guardrail_flagged", False):
             ticket = self.store.create_ticket(
                 summary=_THREE_STRIKES_SUMMARY,
@@ -354,7 +357,55 @@ class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
             update["guardrail_flagged"] = True
         return update
 
+    def before_agent(self, state: GuardrailState, runtime: Any) -> dict[str, Any] | None:
+        """Block a bad first message, log it, and end the run before any model call."""
+        messages = state.get("messages", [])
+        incoming = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        if incoming is None:
+            return None
+        rule = check_input(_message_text(incoming))
+        if rule is None:
+            return None
+
+        log_event(
+            self.log_path,
+            "guardrail_blocked",
+            level="WARNING",
+            thread_id=_thread_id(),
+            rule=rule,
+            text=mask_pii(_message_text(incoming)),
+        )
+        return self._strike_update(
+            state,
+            rule,
+            [AIMessage(content=_BLOCKED_REPLY)],
+            end_run=True,
+        )
+
     before_agent.__can_jump_to__ = ["end"]
+
+    def after_model(self, state: GuardrailState, runtime: Any) -> dict[str, Any] | None:
+        """Replace a leaking model reply before the terminal can display it (G6)."""
+        messages = state.get("messages", [])
+        reply = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+        if reply is None or not _has_canary(reply):
+            return None
+
+        log_event(
+            self.log_path,
+            "prompt_leak_blocked",
+            level="WARNING",
+            thread_id=_thread_id(),
+            rule="prompt_leak",
+            text=_redacted_text(reply),
+        )
+        safe_reply = reply.model_copy(update={"content": _BLOCKED_REPLY})
+        return self._strike_update(
+            state,
+            "prompt_leak",
+            [safe_reply],
+            end_run=False,
+        )
 
 
 def build_guardrails(log_path: str, store: Store) -> list[Any]:
