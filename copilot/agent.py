@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 
 from copilot.config import store_today
+from copilot.logs import log_event
 from copilot.store import Store
 
 TOOL_NAMES: list[str] = [
@@ -123,6 +128,130 @@ def make_tools(store: Store) -> list[Any]:
     return [get_order, find_products, check_refund, issue_refund, create_ticket]
 
 
+_SAFE_TOOL_ERROR = (
+    "Store lookup is unavailable right now. Apologize to the customer and offer a support ticket."
+)
+
+
+def _thread_id() -> str:
+    """Read the current chat's thread_id from the LangGraph run config."""
+    try:
+        configurable = get_config().get("configurable", {})
+    except Exception:
+        return "unknown"
+    thread_id = configurable.get("thread_id")
+    return str(thread_id) if thread_id is not None else "unknown"
+
+
+def _message_text(message: Any) -> str:
+    """Return a message's plain text whether content is a string or content blocks."""
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "".join(parts)
+    return str(content)
+
+
+class AgentTurnLoggingMiddleware(AgentMiddleware):
+    """Log the incoming customer message and the final reply of each turn (L2, L5)."""
+
+    def __init__(self, log_path: str) -> None:
+        self.log_path = log_path
+
+    def before_agent(self, state: Any, runtime: Any) -> None:
+        """Log message_in first so it is recorded even if a later step fails."""
+        messages = state.get("messages", []) if isinstance(state, dict) else []
+        incoming = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        if incoming is None:
+            return
+        text = _message_text(incoming)
+        log_event(
+            self.log_path,
+            "message_in",
+            thread_id=_thread_id(),
+            text=text,
+            chars=len(text),
+        )
+
+    def after_agent(self, state: Any, runtime: Any) -> None:
+        """Log message_out at the end of the turn, after tools and the model reply."""
+        messages = state.get("messages", []) if isinstance(state, dict) else []
+        outgoing = next(
+            (m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls),
+            None,
+        )
+        if outgoing is None:
+            return
+        log_event(
+            self.log_path,
+            "message_out",
+            thread_id=_thread_id(),
+            text=_message_text(outgoing),
+        )
+
+
+class ToolCallLoggingMiddleware(AgentMiddleware):
+    """Log every tool call and turn a broken tool into a safe reply (L3, L5, R28)."""
+
+    def __init__(self, log_path: str) -> None:
+        self.log_path = log_path
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        """Time and log the tool call; never let a tool exception crash the chat."""
+        call = request.tool_call if isinstance(getattr(request, "tool_call", None), dict) else {}
+        tool_name = str(call.get("name", "unknown"))
+        args = call.get("args", {})
+        call_id = str(call.get("id", ""))
+        started = time.perf_counter()
+
+        try:
+            result = handler(request)
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+            thread_id = _thread_id()
+            log_event(
+                self.log_path,
+                "tool_call",
+                thread_id=thread_id,
+                tool=tool_name,
+                args=args,
+                ok=False,
+                ms=elapsed_ms,
+            )
+            log_event(
+                self.log_path,
+                "error",
+                level="ERROR",
+                thread_id=thread_id,
+                where=f"tool:{tool_name}",
+                error=str(exc),
+            )
+            return ToolMessage(
+                content=_SAFE_TOOL_ERROR,
+                tool_call_id=call_id,
+                status="error",
+            )
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+        log_event(
+            self.log_path,
+            "tool_call",
+            thread_id=_thread_id(),
+            tool=tool_name,
+            args=args,
+            ok=True,
+            ms=elapsed_ms,
+        )
+        return result
+
+
 def build_agent(
     model: Any,
     store: Store,
@@ -134,14 +263,24 @@ def build_agent(
     model: the chat model supplied by the caller; this function never creates one.
     store: the Store whose methods the tools call.
     checkpointer: optional LangGraph checkpointer; InMemorySaver is used when None.
-    log_path: kept for the logging task; no logging middleware is added here yet.
+    log_path: JSON Lines file where turn and tool events are written.
     """
     if checkpointer is None:
         checkpointer = InMemorySaver()
+
+    # Middleware order (plan.md section 4): turn logging is first so message_in is
+    # saved before any model or tool step can fail; the tool wrapper sits around
+    # tool execution so each tool_call/error is logged before after_agent writes
+    # message_out at the end of the turn.
+    middleware = [
+        AgentTurnLoggingMiddleware(log_path),
+        ToolCallLoggingMiddleware(log_path),
+    ]
 
     return create_agent(
         model=model,
         tools=make_tools(store),
         system_prompt=build_system_prompt(store_today()),
         checkpointer=checkpointer,
+        middleware=middleware,
     )
