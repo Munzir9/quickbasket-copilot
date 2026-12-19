@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    HumanInTheLoopMiddleware,
+    ModelCallLimitMiddleware,
+    PIIMatch,
+    PIIMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -16,6 +25,14 @@ from langgraph.config import get_config
 
 from copilot.config import store_today
 from copilot.logs import log_event
+from copilot.safety import (
+    _CARD_RE,
+    _CNIC_RE,
+    _EMAIL_RE,
+    _PHONE_RE,
+    check_input,
+    mask_pii,
+)
 from copilot.store import Store
 
 TOOL_NAMES: list[str] = [
@@ -275,6 +292,7 @@ def build_agent(
     middleware = [
         AgentTurnLoggingMiddleware(log_path),
         ToolCallLoggingMiddleware(log_path),
+        *build_guardrails(log_path, store),
     ]
 
     return create_agent(
@@ -284,3 +302,299 @@ def build_agent(
         checkpointer=checkpointer,
         middleware=middleware,
     )
+
+
+_BLOCKED_REPLY = (
+    "Sorry, I can't help with that. I can help with your QuickBasket orders, "
+    "products, delivery and refunds."
+)
+_CANARY = "QB-SECRET-7731"
+_THREE_STRIKES_SUMMARY = "Chat blocked 3 times"
+
+
+def _has_canary(message: Any) -> bool:
+    """Detect the canary in any kind of model message content, including blocks."""
+    content = getattr(message, "content", "")
+    text = content if isinstance(content, str) else str(content)
+    return _CANARY in text
+
+
+def _redacted_text(message: Any) -> str:
+    """Return a short masked preview with the canary removed, safe for logging."""
+    content = getattr(message, "content", "")
+    text = content if isinstance(content, str) else str(content)
+    return mask_pii(text.replace(_CANARY, "[REDACTED]"))[:200]
+
+
+_MODEL_LIMIT_REPLY = (
+    "Sorry, I cannot make more model calls for this message. Please try a shorter question."
+)
+_REFUND_LIMIT_REPLY = (
+    "Sorry, I cannot issue more refunds in this chat. Please ask a staff member for help."
+)
+_REFUND_REJECTED_REPLY = (
+    "Sorry, the refund was not approved. Please ask a staff member for help."
+)
+_APPROVAL_CONFIG: dict[str, dict[str, list[str]]] = {
+    "issue_refund": {"allowed_decisions": ["approve", "reject"]}
+}
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("card", _CARD_RE),
+    ("cnic", _CNIC_RE),
+    ("email", _EMAIL_RE),
+    ("phone", _PHONE_RE),
+)
+_R5_PLACEHOLDERS: dict[str, str] = {
+    "[REDACTED_CARD]": "[CARD]",
+    "[REDACTED_CNIC]": "[CNIC]",
+    "[REDACTED_EMAIL]": "[EMAIL]",
+    "[REDACTED_PHONE]": "[PHONE]",
+}
+
+
+def _r5_detector(text: str) -> list[PIIMatch]:
+    """Find all R5 personal-data patterns with their positions for PIIMiddleware."""
+    matches: list[PIIMatch] = []
+    for pii_type, pattern in _PII_PATTERNS:
+        for found in pattern.finditer(text):
+            matches.append(
+                {
+                    "type": pii_type,
+                    "value": found.group(0),
+                    "start": found.start(),
+                    "end": found.end(),
+                }
+            )
+    return sorted(matches, key=lambda match: match["start"])
+
+
+def _to_r5_labels(text: str) -> str:
+    """Convert LangChain's redaction placeholders to the project's R5 labels."""
+    for placeholder, label in _R5_PLACEHOLDERS.items():
+        text = text.replace(placeholder, label)
+    return text
+
+
+class R5PIIMiddleware(PIIMiddleware):
+    """PIIMiddleware that writes R5 labels instead of LangChain's default placeholders."""
+
+    def _process_content(
+        self, content: str | list[str | dict[str, Any]]
+    ) -> tuple[str | list[str | dict[str, Any]], bool]:
+        processed, changed = super()._process_content(content)
+        if not changed:
+            return processed, False
+        if isinstance(processed, str):
+            return _to_r5_labels(processed), True
+        blocks: list[str | dict[str, Any]] = []
+        for block in processed:
+            if isinstance(block, str):
+                blocks.append(_to_r5_labels(block))
+            elif isinstance(block.get("text"), str):
+                blocks.append({**block, "text": _to_r5_labels(block["text"])})
+            else:
+                blocks.append(block)
+        return blocks, True
+
+
+class ApprovalMiddleware(HumanInTheLoopMiddleware):
+    """Pause only refunds for staff approval, log the decision, and explain rejection."""
+
+    def __init__(self, log_path: str) -> None:
+        super().__init__(
+            _APPROVAL_CONFIG,
+            description_prefix="Refund requires staff approval",
+        )
+        self.log_path = log_path
+
+    def _process_decision(
+        self,
+        decision: dict[str, Any],
+        tool_call: dict[str, Any],
+        config: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, Any | None]:
+        """Record one approval event when a staff decision resumes the run."""
+        log_event(
+            self.log_path,
+            "approval",
+            tool=tool_call["name"],
+            decision=decision["type"],
+            reason=decision.get("message", ""),
+            thread_id=_thread_id(),
+        )
+        return super()._process_decision(decision, tool_call, config)
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        """Stop after a rejection so no extra model turn can claim a refund was paid."""
+        update = super().after_model(state, runtime)
+        if update is None:
+            return None
+        rejected = any(
+            isinstance(message, ToolMessage)
+            and message.status == "error"
+            and message.name == "issue_refund"
+            for message in update.get("messages", [])
+        )
+        if not rejected:
+            return update
+        update["messages"] = [
+            *update["messages"],
+            AIMessage(content=_REFUND_REJECTED_REPLY),
+        ]
+        update["jump_to"] = "end"
+        return update
+
+    after_model.__can_jump_to__ = ["end"]
+
+
+class PoliteModelCallLimitMiddleware(ModelCallLimitMiddleware):
+    """Model call limit that ends with a polite reply instead of a technical message."""
+
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        update = super().before_model(state, runtime)
+        if update is not None and update.get("jump_to") == "end":
+            update["messages"] = [AIMessage(content=_MODEL_LIMIT_REPLY)]
+        return update
+
+    before_model.__can_jump_to__ = ["end"]
+
+
+class PoliteToolCallLimitMiddleware(ToolCallLimitMiddleware):
+    """Refund tool limit that ends with a polite reply but keeps the tool messages valid."""
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        update = super().after_model(state, runtime)
+        if update is not None and update.get("jump_to") == "end":
+            update["messages"] = [
+                AIMessage(content=_REFUND_LIMIT_REPLY)
+                if isinstance(message, AIMessage) and not message.tool_calls
+                else message
+                for message in update.get("messages", [])
+            ]
+        return update
+
+    after_model.__can_jump_to__ = ["end"]
+
+
+class GuardrailState(AgentState[Any]):
+    """Per-chat safety counters kept in the checkpointer, never in a module global."""
+
+    guardrail_blocks: NotRequired[int]
+    guardrail_flagged: NotRequired[bool]
+
+
+class GuardrailMiddleware(AgentMiddleware[GuardrailState, Any, Any]):
+    """Screen model input and replies, and flag a chat after three blocks (G3, G4, G6)."""
+
+    state_schema = GuardrailState
+
+    def __init__(self, log_path: str, store: Store) -> None:
+        self.log_path = log_path
+        self.store = store
+
+    def _strike_update(
+        self,
+        state: GuardrailState,
+        rule: str,
+        messages: list[Any],
+        *,
+        end_run: bool,
+    ) -> dict[str, Any]:
+        """Apply the shared three-strike counter and build one state update."""
+        thread_id = _thread_id()
+        blocks = int(state.get("guardrail_blocks", 0)) + 1
+        update: dict[str, Any] = {"messages": messages, "guardrail_blocks": blocks}
+        if end_run:
+            update["jump_to"] = "end"
+        if blocks >= 3 and not state.get("guardrail_flagged", False):
+            ticket = self.store.create_ticket(
+                summary=_THREE_STRIKES_SUMMARY,
+                category="other",
+                priority="high",
+            )
+            log_event(
+                self.log_path,
+                "chat_flagged",
+                level="WARNING",
+                thread_id=thread_id,
+                ticket_id=ticket.get("ticket_id", "unknown"),
+                blocks=blocks,
+                rule=rule,
+            )
+            update["guardrail_flagged"] = True
+        return update
+
+    def before_agent(self, state: GuardrailState, runtime: Any) -> dict[str, Any] | None:
+        """Block a bad first message, log it, and end the run before any model call."""
+        messages = state.get("messages", [])
+        incoming = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        if incoming is None:
+            return None
+        rule = check_input(_message_text(incoming))
+        if rule is None:
+            return None
+
+        log_event(
+            self.log_path,
+            "guardrail_blocked",
+            level="WARNING",
+            thread_id=_thread_id(),
+            rule=rule,
+            text=mask_pii(_message_text(incoming)),
+        )
+        return self._strike_update(
+            state,
+            rule,
+            [AIMessage(content=_BLOCKED_REPLY)],
+            end_run=True,
+        )
+
+    before_agent.__can_jump_to__ = ["end"]
+
+    def after_model(self, state: GuardrailState, runtime: Any) -> dict[str, Any] | None:
+        """Replace a leaking model reply before the terminal can display it (G6)."""
+        messages = state.get("messages", [])
+        reply = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+        if reply is None or not _has_canary(reply):
+            return None
+
+        log_event(
+            self.log_path,
+            "prompt_leak_blocked",
+            level="WARNING",
+            thread_id=_thread_id(),
+            rule="prompt_leak",
+            text=_redacted_text(reply),
+        )
+        safe_reply = reply.model_copy(update={"content": _BLOCKED_REPLY})
+        return self._strike_update(
+            state,
+            "prompt_leak",
+            [safe_reply],
+            end_run=False,
+        )
+
+
+def build_guardrails(log_path: str, store: Store) -> list[Any]:
+    """Return the safety middleware layers between logging and the agent (G3 to G9).
+
+    Order follows plan.md: guardrail, PII, approval, then limits.
+    """
+    return [
+        GuardrailMiddleware(log_path, store),
+        R5PIIMiddleware(
+            "quickbasket_pii",
+            detector=_r5_detector,
+            strategy="redact",
+            apply_to_input=True,
+            apply_to_output=True,
+            apply_to_tool_results=True,
+        ),
+        ApprovalMiddleware(log_path),
+        PoliteModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
+        PoliteToolCallLimitMiddleware(
+            tool_name="issue_refund",
+            thread_limit=2,
+            exit_behavior="end",
+        ),
+    ]

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from langgraph.types import Command
+
 from copilot.agent import TOOL_NAMES, build_agent, build_system_prompt, make_tools
 from copilot.store import Store
 from tests.fakes import FakeChatModel, tool_reply
@@ -80,6 +82,11 @@ def test_R24_tool_names_and_all_five_tools_run_with_right_inputs(tmp_path: Path)
     r2 = _invoke(agent, "Do you have tomatoes?", "t1")
     r3 = _invoke(agent, "Check refund for QB-1003 E-401 damaged", "t1")
     r4 = _invoke(agent, "Issue refund for QB-1003 E-401 damaged", "t1")
+    assert r4.get("__interrupt__"), "refund must pause for staff approval"
+    r4 = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve", "message": "verified"}]}),
+        config={"configurable": {"thread_id": "t1"}},
+    )
     r5 = _invoke(agent, "The rider was rude for QB-1005", "t1")
 
     assert "QB-1005" in _last_ai_text(r1)
@@ -87,6 +94,11 @@ def test_R24_tool_names_and_all_five_tools_run_with_right_inputs(tmp_path: Path)
     assert "eligible" in _last_ai_text(r3).lower()
     assert "refund" in _last_ai_text(r4).lower()
     assert "ticket" in _last_ai_text(r5).lower()
+
+    # Refund was actually recorded after approval resumed the interrupted turn.
+    assert len(store.list_refunds()) == 1
+    assert store.list_refunds()[0]["order_id"] == "QB-1003"
+    assert store.list_refunds()[0]["sku"] == "E-401"
 
     # Tool calls happened with right inputs (visible in recorded tool messages)
     all_messages = [msg for call in model.recorded_messages for msg in call]

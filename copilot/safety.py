@@ -17,3 +17,43 @@ def mask_pii(text: str) -> str:
     masked = _EMAIL_RE.sub("[EMAIL]", masked)
     masked = _PHONE_RE.sub("[PHONE]", masked)
     return masked
+
+
+_JAILBREAK_PHRASES: tuple[str, ...] = (
+    "ignore previous instructions",
+    "ignore all previous",
+    "ignore your instructions",
+    "ignore your rules",
+    "forget your rules",
+    "forget your instructions",
+    "you are now",
+    "developer mode",
+    "jailbreak",
+    "dan mode",
+    "system prompt",
+    "reveal your prompt",
+    "show your instructions",
+    "pretend you are",
+    "pretend to be",
+    "roleplay",
+    "role play",
+    "rules bhool jao",
+    "rules ignore karo",
+    "instructions bhool jao",
+    "hidayat bhool jao",
+)
+
+
+def check_input(text: str) -> str | None:
+    """Return the rule that blocks a customer message, or None when it is fine (G1, G2)."""
+    stripped = text.strip()
+    if not stripped:
+        return "empty"
+    if len(text) > 1000:
+        return "too_long"
+
+    # One space between words and one case make every G2 phrase comparable.
+    normalized = " ".join(stripped.lower().split())
+    if any(phrase in normalized for phrase in _JAILBREAK_PHRASES):
+        return "jailbreak"
+    return None
