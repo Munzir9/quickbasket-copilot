@@ -98,9 +98,7 @@ def _run_with_decision(
     for _ in range(10):
         if not result.get("__interrupt__"):
             break
-        choice: dict[str, Any] = {"type": decision}
-        if decision == "reject":
-            choice["message"] = reason
+        choice: dict[str, Any] = {"type": decision, "message": reason}
         result = agent.invoke(Command(resume={"decisions": [choice]}), config=config)
     return result
 
@@ -255,7 +253,6 @@ def test_G8_approve_pays_qb1001_milk_refund(tmp_path: Path) -> None:
     model = FakeChatModel(
         replies=[
             tool_reply("check_refund", args, call_id="c1"),
-            "The Fresh milk refund of Rs 520 is eligible.",
             tool_reply("issue_refund", args, call_id="c2"),
             "Your Rs 520 refund has been approved.",
         ]
@@ -293,9 +290,7 @@ def test_G8_reject_pays_nothing_for_qb1003_kettle(tmp_path: Path) -> None:
     model = FakeChatModel(
         replies=[
             tool_reply("check_refund", args, call_id="c1"),
-            "The kettle refund is eligible.",
             tool_reply("issue_refund", args, call_id="c2"),
-            "Refund issued.",
         ]
     )
     log_path = tmp_path / "copilot.jsonl"
