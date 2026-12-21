@@ -12,4 +12,7 @@ __pycache__/
 # Logs from running the copilot
 logs/
 
+# Phase 2: local SQLite database (never on GitHub)
+db/
+
 .DS_Store
