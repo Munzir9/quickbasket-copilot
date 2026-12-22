@@ -1,7 +1,7 @@
 # Spec: Help center knowledge base (RAG)
 
 - Feature: 04 Help center knowledge base (RAG)
-- Status: Draft (design decisions in section 3 awaiting lead approval)
+- Status: Checked (design decisions D1 to D6 approved by me)
 
 > A spec says WHAT and WHY. No feature code is written here; the design decisions below are proposals for approval.
 
