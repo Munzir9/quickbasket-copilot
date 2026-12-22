@@ -8,12 +8,12 @@ There is no starter code. You build everything with your AI coding tool, spec fi
 
 ## 1. Project setup
 
-- **S1:** A Python 3.12 or 3.13 project. Packages: `langchain` (version 1.x, 1.7 or newer), `langgraph`, `langchain-google-genai`, `python-dotenv` and `pytest`. Choose one way to manage them (section 3 has the commands for both):
+- **S1:** A Python 3.12 or 3.13 project. Packages: `langchain` (version 1.x, 1.7 or newer), `langgraph`, `langchain-groq`, `python-dotenv` and `pytest`. Choose one way to manage them (section 3 has the commands for both):
   - **uv (recommended):** `pyproject.toml` and `uv.lock` on GitHub.
   - **pip:** a virtual environment in `.venv` and a `requirements.txt` with exact versions (from `pip freeze`) on GitHub.
 - **S2:** The folders in section 2. The code package is `copilot/` at the top of the repository (not inside `src/`).
 - **S3:** Settings come from `.env` (section 3). `.env` is never on GitHub. `.env.example` (given) lists the settings with no secret values.
-- **S4:** `copilot/config.py` has `get_model()` and `store_today()`. `get_model()` makes the chat model named in `MODEL` with a few retries and a rate limiter that keeps to `REQUESTS_PER_MINUTE`. **Do not set the temperature**: Google advises keeping Gemini 3 models at their default (1.0), because lower values can cause loops, and LangChain already does this. If the key or the model name is missing, it stops with a clear message.
+- **S4:** `copilot/config.py` has `get_model()` and `store_today()`. `get_model()` makes the chat model named in `MODEL` with a few retries and a rate limiter that keeps to `REQUESTS_PER_MINUTE`. Do not set the temperature unless needed. If the key or the model name is missing, it stops with a clear message.
 - **S5:** `python -m copilot.config` (with uv: `uv run python -m copilot.config`) makes one real call to the model and prints the reply. This is the only check that needs your key.
 - **S6:** `tests/fakes.py` has a **fake chat model** for tests. It returns replies you script in advance (plain text, or a tool call with a name and inputs), records every list of messages it receives, and works with LangChain's `create_agent` (so it must accept `bind_tools`). For the triage bonus it also returns scripted objects for structured output. It never uses the network. Note: LangChain's own `GenericFakeChatModel` cannot call tools inside `create_agent`, so you write your own small one.
 - **S7:** At least 3 setup tests: the data files load (25 orders, 20 products), the fake model works inside an agent that calls one tool, and the settings are read from the environment.
@@ -45,8 +45,8 @@ quickbasket-copilot/
 
 | Setting | Example | What it is |
 |---|---|---|
-| `GOOGLE_API_KEY` | (your key) | Free key from Google AI Studio. Never on GitHub. (LangChain also accepts `GEMINI_API_KEY`; use `GOOGLE_API_KEY` only, to avoid confusion) |
-| `MODEL` | `google_genai:gemini-3.1-flash-lite` | `google_genai:` + the exact model name from AI Studio |
+| `GROQ_API_KEY` | (your key) | Free key from Groq Console. Never on GitHub |
+| `MODEL` | `groq:openai/gpt-oss-120b` | `groq:` + the exact model name from Groq |
 | `STORE_TODAY` | `2026-12-21` | Today's date for the store |
 | `REQUESTS_PER_MINUTE` | `6` | Keep under your free limit |
 
@@ -54,7 +54,7 @@ quickbasket-copilot/
 
 | Task | With uv | With pip (Git Bash on Windows) |
 |---|---|---|
-| Start the project | `uv init` then `uv add langchain langgraph langchain-google-genai python-dotenv` and `uv add --dev pytest` | `python -m venv .venv`, `source .venv/Scripts/activate`, `pip install langchain langgraph langchain-google-genai python-dotenv pytest`, `pip freeze > requirements.txt` |
+| Start the project | `uv init` then `uv add langchain langgraph langchain-groq python-dotenv` and `uv add --dev pytest` | `python -m venv .venv`, `source .venv/Scripts/activate`, `pip install langchain langgraph langchain-groq python-dotenv pytest`, `pip freeze > requirements.txt` |
 | Install on another laptop | `uv sync` | `python -m venv .venv`, activate, `pip install -r requirements.txt` |
 | Run the tests | `uv run pytest` | `python -m pytest` |
 | Run a command | `uv run python -m copilot.cli chat` | `python -m copilot.cli chat` (with `.venv` active) |
@@ -191,7 +191,7 @@ Read the official docs for each part (links in the assignment, Part 1). Notes:
 
 - **Streaming:** because output must be checked first, the chat shows tool steps while it works and prints the reply only at the end (R27). Do not print the reply word by word as the model writes it.
 - **Human approval has two modes.** The default pauses once per model turn (“batched”); the docs also offer one pause per tool call (“per_call”). Both are accepted. The way you send the staff decision back is different in each mode: follow the docs for the mode you choose.
-- **Changing a model reply (G6, G7):** keep the rest of the message. Gemini 3 needs hidden “thought signatures” sent back with tool calls; LangChain keeps them if you change only the text and do not build a new message for a tool call. Replacing a leaking reply with the G3 text is fine.
+- **Changing a model reply (G6, G7):** keep the rest of the message. When changing model output, change only the text and do not rebuild a tool-call message from scratch. Replacing a leaking reply with the G3 text is fine.
 - **Middleware order matters.** Write your order in the plan and test it.
 
 ---

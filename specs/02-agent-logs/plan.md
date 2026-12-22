@@ -64,7 +64,7 @@ Logs are appended as one JSON object per line in `logs/copilot.jsonl` (or the gi
   - `logs --last N` prints the last `N` log lines formatted for easy reading (L8).
 
 ## 6. Test plan
-All tests use the scripted fake model from `tests/fakes.py` (never a real Groq/Gemini model or network) and pytest's `tmp_path` for log files (never the real `logs/` folder).
+All tests use the scripted fake model from `tests/fakes.py` (never a real model or network) and pytest's `tmp_path` for log files (never the real `logs/` folder).
 
 | Test name | Checks criterion | Test file |
 |---|---|---|
