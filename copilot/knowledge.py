@@ -2,12 +2,36 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from langchain_core.documents import Document
 
-def load_help_pages(folder: str = "data/help") -> list[Any]:
+
+def _extract_title(text: str, fallback: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            return stripped[2:].strip()
+    return fallback
+
+
+def load_help_pages(folder: str = "data/help") -> list[Document]:
     """Load help markdown pages as Documents with file/title metadata."""
-    raise NotImplementedError
+    root = Path(folder)
+    pages: list[Document] = []
+    for path in sorted(root.glob("*.md")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        title = _extract_title(text, fallback=path.stem)
+        pages.append(
+            Document(
+                page_content=text,
+                metadata={"file": path.name, "title": title},
+            )
+        )
+    return pages
 
 
 def split_pages(pages: list[Any], max_chars: int = 800) -> list[Any]:
