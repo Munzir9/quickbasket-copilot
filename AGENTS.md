@@ -71,6 +71,7 @@ Write rules about HOW to work. Do not write features here: features go in specs.
 
 ## 13. Contract (do not change)
 - Use exactly the file names, function names, inputs, outputs, tool names and log format in TECH-REQUIREMENTS.md, sections 4 to 6. The lead's hidden tests use them.
+- The four client .md documents were updated once, with my lead's permission, to name Groq, Pinecone and Pinecone Inference. Do not edit them again without my lead's permission. Changes are listed in DEVIATIONS-FROM-CLIENT-DOCS.md.
 - Never create a model inside the copilot files except config.py. Use the one passed in.
 - No global variables that hold data.
 
