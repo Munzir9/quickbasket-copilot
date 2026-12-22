@@ -5,11 +5,25 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from langchain_core.embeddings import DeterministicFakeEmbedding, Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.vectorstores import InMemoryVectorStore
 from pydantic import Field, PrivateAttr
+
+
+def fake_embeddings() -> DeterministicFakeEmbedding:
+    """Return deterministic offline embeddings with 64 numbers each."""
+    return DeterministicFakeEmbedding(size=64)
+
+
+def memory_vector_store(
+    embeddings: Embeddings | None = None,
+) -> InMemoryVectorStore:
+    """Return an in-memory cosine vector store for offline tests."""
+    return InMemoryVectorStore(embeddings or fake_embeddings())
 
 
 def tool_reply(

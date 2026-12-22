@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Any
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
@@ -57,6 +58,26 @@ def get_model() -> BaseChatModel:
         rate_limiter=rate_limiter,
         max_retries=3,
     )
+
+
+def get_embeddings() -> Any:
+    """Build Pinecone embeddings (implemented in Task 6)."""
+    raise NotImplementedError("Task 6: implement get_embeddings")
+
+
+def get_vector_client() -> Any:
+    """Build the Pinecone client (implemented in Task 6)."""
+    raise NotImplementedError("Task 6: implement get_vector_client")
+
+
+def get_vector_store(embeddings: Any | None = None) -> Any:
+    """Build the Pinecone vector store (implemented in Task 6)."""
+    raise NotImplementedError("Task 6: implement get_vector_store")
+
+
+def rag_check() -> Any:
+    """Check Pinecone settings offline-safely (implemented in Task 6)."""
+    raise NotImplementedError("Task 6: implement rag_check")
 
 
 def main() -> int:
