@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Any
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+
+Pinecone: Any = None
+PineconeEmbeddings: Any = None
+PineconeVectorStore: Any = None
+_DOTENV_LOADED = False
+
+
+def _load_settings() -> None:
+    global _DOTENV_LOADED
+    if not _DOTENV_LOADED:
+        load_dotenv()
+        _DOTENV_LOADED = True
 
 
 def store_today() -> str:
@@ -16,6 +29,49 @@ def store_today() -> str:
     load_dotenv()
     value = os.getenv("STORE_TODAY", "2026-12-21").strip()
     return value or "2026-12-21"
+
+
+def _setting(name: str, default: str = "") -> str:
+    _load_settings()
+    return os.getenv(name, default).strip()
+
+
+def _missing_pinecone_key_message() -> str:
+    return "Missing PINECONE_API_KEY. Set it in your .env file before using Pinecone."
+
+
+def _require_pinecone_key() -> str:
+    api_key = _setting("PINECONE_API_KEY")
+    if not api_key:
+        raise ValueError(_missing_pinecone_key_message())
+    return api_key
+
+
+def _pinecone_client_class() -> Any:
+    global Pinecone
+    if Pinecone is None:
+        from pinecone import Pinecone as _Pinecone
+
+        Pinecone = _Pinecone
+    return Pinecone
+
+
+def _pinecone_embeddings_class() -> Any:
+    global PineconeEmbeddings
+    if PineconeEmbeddings is None:
+        from langchain_pinecone import PineconeEmbeddings as _PineconeEmbeddings
+
+        PineconeEmbeddings = _PineconeEmbeddings
+    return PineconeEmbeddings
+
+
+def _pinecone_vector_store_class() -> Any:
+    global PineconeVectorStore
+    if PineconeVectorStore is None:
+        from langchain_pinecone import PineconeVectorStore as _PineconeVectorStore
+
+        PineconeVectorStore = _PineconeVectorStore
+    return PineconeVectorStore
 
 
 def get_model() -> BaseChatModel:
@@ -59,9 +115,116 @@ def get_model() -> BaseChatModel:
     )
 
 
-def main() -> int:
-    """Make one real call to the configured model and print its reply."""
+def get_index_name() -> str:
+    """Return the Pinecone index name from settings."""
+    return _setting("PINECONE_INDEX", "quickbasket-help")
+
+
+def get_embedding_model_name() -> str:
+    """Return the embedding model name from settings."""
+    return _setting("EMBEDDING_MODEL", "multilingual-e5-large")
+
+
+def get_embedding_dim() -> int:
+    """Return the embedding dimension from settings."""
+    raw = _setting("EMBEDDING_DIM", "1024")
     try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid EMBEDDING_DIM value: {raw!r}. Expected a whole number."
+        ) from exc
+    if value <= 0:
+        raise ValueError("EMBEDDING_DIM must be greater than 0.")
+    return value
+
+
+def get_min_score() -> float:
+    """Return the minimum search score from settings."""
+    raw = _setting("MIN_SCORE", "0.6")
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid MIN_SCORE value: {raw!r}. Expected a number."
+        ) from exc
+    return value
+
+
+def get_db_path() -> str:
+    """Return the SQLite database path from settings."""
+    return _setting("DB_PATH", "db/quickbasket.db")
+
+
+def get_frontend_origin() -> str:
+    """Return the allowed frontend origin from settings."""
+    return _setting("FRONTEND_ORIGIN", "http://localhost:3000")
+
+
+def get_max_messages_per_10_min() -> int:
+    """Return the per-customer message limit from settings."""
+    raw = _setting("MAX_MESSAGES_PER_10_MIN", "20")
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid MAX_MESSAGES_PER_10_MIN value: {raw!r}. Expected a whole number."
+        ) from exc
+    if value <= 0:
+        raise ValueError("MAX_MESSAGES_PER_10_MIN must be greater than 0.")
+    return value
+
+
+def get_embeddings() -> Any:
+    """Build the Pinecone embedding model from settings."""
+    api_key = _require_pinecone_key()
+    embeddings_cls = _pinecone_embeddings_class()
+    return embeddings_cls(
+        model=get_embedding_model_name(),
+        dimension=get_embedding_dim(),
+        pinecone_api_key=api_key,
+    )
+
+
+def get_vector_client() -> Any:
+    """Build the Pinecone control-plane client (no index creation)."""
+    api_key = _require_pinecone_key()
+    client_cls = _pinecone_client_class()
+    return client_cls(api_key=api_key)
+
+
+def get_vector_store(embeddings: Any | None = None) -> Any:
+    """Return a PineconeVectorStore for the configured index."""
+    api_key = _require_pinecone_key()
+    store_cls = _pinecone_vector_store_class()
+    return store_cls(
+        index_name=get_index_name(),
+        embedding=embeddings or get_embeddings(),
+        pinecone_api_key=api_key,
+    )
+
+
+def rag_check() -> int:
+    """List indexes and verify embeddings without creating or changing anything."""
+    client = get_vector_client()
+    names = [index.name for index in client.list_indexes()]
+    print(f"Indexes: {', '.join(names) if names else '(none)'}")
+
+    embeddings = get_embeddings()
+    vector = embeddings.embed_query("QuickBasket help check")
+    print(f"Embedding length: {len(vector)}")
+    print("Pinecone OK")
+    return 0
+
+
+def main() -> int:
+    """Run the Phase 1 model check, or `rag` for the Pinecone check."""
+    command = sys.argv[1].strip().lower() if len(sys.argv) > 1 else ""
+    try:
+        if command == "rag":
+            return rag_check()
+        if command:
+            raise ValueError("Unknown command. Use `rag` or run with no command.")
         model = get_model()
         response = model.invoke("Say hello in one short sentence.")
         print(response.content)
