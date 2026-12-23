@@ -28,6 +28,11 @@ Edited with the lead's permission.
 ## RAG check output
 - `python -m copilot.config rag` prints the embedding length (`1024`) and `Pinecone OK` (it lists indexes and makes no index/create/change calls).
 
+## Knowledge base contract signatures (Feature 4, D1)
+- Real signatures used by code/tests (store-object interface, per approved spec D1): `build_index(store, folder="data/help", *, namespace=None)` and `HelpSearch(store, min_score=0.6)`.
+- `HelpSearch.search(query)` return shape is unchanged.
+- Reason: tests stay offline with `memory_vector_store()` and real use passes `PineconeVectorStore`; both share the same `similarity_search_with_score` path. Pinecone index creation/readiness is handled by the `rebuild-index`/`rebuildindex` CLI, not by `build_index`.
+
 ## .gitignore
 - `db/` is ignored. `qdrant_data/` is not used.
 
