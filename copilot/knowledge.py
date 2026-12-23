@@ -230,4 +230,47 @@ class HelpSearch:
 
     def search(self, query: str) -> dict[str, Any]:
         """Return top matching chunks or a clear not-found/error result."""
-        raise NotImplementedError
+        try:
+            results = self.store.similarity_search_with_score(query, k=3)
+        except Exception as exc:
+            message = str(exc).strip() or "Help center search failed."
+            lowered = message.lower()
+            if "traceback" in lowered or "pinecone_api_key" in lowered or "secret" in lowered:
+                message = "Help center is not available right now."
+            # Keep error short and safe (no traceback/key).
+            message = message.splitlines()[0].strip()
+            if len(message) > 160:
+                message = "Help center is not available right now."
+            return {"found": False, "results": [], "error": message}
+
+        normalized: list[dict[str, Any]] = []
+        for item in results or []:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                continue
+            doc, score = item
+            if not isinstance(doc, Document):
+                continue
+            try:
+                score_value = float(score)
+            except Exception:
+                continue
+            metadata = doc.metadata if isinstance(doc.metadata, dict) else {}
+            normalized.append(
+                {
+                    "text": doc.page_content,
+                    "source": str(metadata.get("source", "")),
+                    "file": str(metadata.get("file", "")),
+                    "score": score_value,
+                }
+            )
+
+        normalized.sort(key=lambda row: row["score"], reverse=True)
+        top = normalized[:3]
+        if not top:
+            return {"found": False, "results": [], "error": None}
+
+        best_score = top[0]["score"]
+        if best_score < self.min_score:
+            return {"found": False, "results": [], "error": None}
+
+        return {"found": True, "results": top, "error": None}
