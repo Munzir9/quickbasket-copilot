@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha1
 from pathlib import Path
 from typing import Any
 
@@ -150,9 +151,74 @@ def split_pages(pages: list[Any], max_chars: int = 800) -> list[Document]:
     return chunks
 
 
+def _chunk_id(file_name: str, heading: str, chunk_index: int) -> str:
+    raw = f"{file_name}|{heading}|{chunk_index}".encode("utf-8")
+    return sha1(raw).hexdigest()
+
+
+def _clear_store(store: Any, *, namespace: str | None = None) -> None:
+    """Clear old chunks; tolerate empty/nonexistent namespace/store."""
+    # Prefer explicit full delete when supported (Pinecone/InMemoryVectorStore).
+    delete = getattr(store, "delete", None)
+    if callable(delete):
+        attempts: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        if namespace is None:
+            attempts.extend([(([],), {"delete_all": True}), ((), {"delete_all": True})])
+        else:
+            attempts.extend(
+                [
+                    (([],), {"delete_all": True, "namespace": namespace}),
+                    ((), {"delete_all": True, "namespace": namespace}),
+                    (([],), {"delete_all": True}),
+                    ((), {"delete_all": True}),
+                ]
+            )
+        for args, kwargs in attempts:
+            try:
+                delete(*args, **kwargs)
+                return
+            except TypeError:
+                continue
+            except Exception:
+                # Tolerate empty/nonexistent namespace or backend-specific not-found.
+                return
+
+    # Fallback for in-memory-like stores: clear internal dict if present.
+    internal = getattr(store, "store", None)
+    if isinstance(internal, dict):
+        internal.clear()
+
+
 def build_index(store: Any, folder: str = "data/help", *, namespace: str | None = None) -> dict[str, int]:
     """Build/rebuild the help index and return page/chunk counts."""
-    raise NotImplementedError
+    pages = load_help_pages(folder)
+    chunks = split_pages(pages, max_chars=800)
+
+    _clear_store(store, namespace=namespace)
+
+    ids = [
+        _chunk_id(
+            str(chunk.metadata.get("file", "")),
+            str(chunk.metadata.get("heading", "")),
+            index,
+        )
+        for index, chunk in enumerate(chunks)
+    ]
+
+    if chunks:
+        add_documents = getattr(store, "add_documents", None)
+        if not callable(add_documents):
+            raise TypeError("Vector store does not support add_documents")
+        try:
+            if namespace is None:
+                add_documents(documents=chunks, ids=ids)
+            else:
+                add_documents(documents=chunks, ids=ids, namespace=namespace)
+        except TypeError:
+            # Some stores don't accept namespace.
+            add_documents(documents=chunks, ids=ids)
+
+    return {"pages": len(pages), "chunks": len(chunks)}
 
 
 class HelpSearch:
