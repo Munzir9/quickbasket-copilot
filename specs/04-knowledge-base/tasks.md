@@ -8,7 +8,7 @@
 
 - [x] 2 (K1): Implement `load_help_pages(folder="data/help")` to load only `.md` files from that folder as LangChain `Document`s with metadata `file` and `title` (`# ` heading), deterministic order. | Files: `copilot/knowledge.py` | Done when: `test_K1_loads_help_pages_metadata` passes and no other folder is read.
 
-- [ ] 3 (K2): Implement `split_pages(pages, max_chars=800)` to split on `## ` headings, then size-split long sections with small overlap (~100 chars), producing chunks with `file`, `title`, `heading`, `source` and whole `page_content` <= 800 chars (including any heading prefix if present). | Files: `copilot/knowledge.py` | Done when: `test_K2_split_pages_headings_and_source` and `test_K2_split_pages_800_799_801_boundaries` pass (799/800/801 whole-`page_content` boundary covered).
+- [x] 3 (K2): Implement `split_pages(pages, max_chars=800)` to split on `## ` headings, then size-split long sections with small overlap (~100 chars), producing chunks with `file`, `title`, `heading`, `source` and whole `page_content` <= 800 chars (including any heading prefix if present). | Files: `copilot/knowledge.py` | Done when: `test_K2_split_pages_headings_and_source` and `test_K2_split_pages_800_799_801_boundaries` pass (799/800/801 whole-`page_content` boundary covered).
 
 - [ ] 4 (K3-K5, D1-D2): Implement `build_index(...)` to clear old chunks safely (tolerate empty/nonexistent namespace), then upsert chunks with stable deterministic IDs into the given vector store; return `{"pages": int, "chunks": int}`; idempotent on rerun. | Files: `copilot/knowledge.py` | Done when: `test_K3_same_embeddings_and_exact_match_ranks_first` and `test_K5_build_index_idempotent_no_duplicates` pass (no duplicates after two builds).
 
