@@ -204,6 +204,44 @@ def get_vector_store(embeddings: Any | None = None) -> Any:
     )
 
 
+def ensure_index_exists() -> str:
+    """Create the configured Pinecone index if missing and wait until ready."""
+    import time
+
+    from pinecone import ServerlessSpec
+
+    client = get_vector_client()
+    index_name = get_index_name()
+    names = [index.name for index in client.list_indexes()]
+    if index_name in names:
+        return index_name
+
+    client.create_index(
+        name=index_name,
+        dimension=get_embedding_dim(),
+        metric="cosine",
+        spec=ServerlessSpec(cloud="aws", region="us-east-1"),
+    )
+
+    # Wait until ready before storing chunks (real Pinecone only).
+    for _ in range(60):
+        desc = client.describe_index(index_name)
+        status = getattr(desc, "status", None)
+        ready = False
+        state = ""
+        if isinstance(status, dict):
+            ready = bool(status.get("ready"))
+            state = str(status.get("state", "")).lower()
+        else:
+            ready = bool(getattr(status, "ready", False))
+            state = str(getattr(status, "state", "")).lower()
+        if ready or state == "ready":
+            return index_name
+        time.sleep(2)
+
+    raise TimeoutError(f"Pinecone index '{index_name}' was created but is not ready yet.")
+
+
 def rag_check() -> int:
     """List indexes and verify embeddings without creating or changing anything."""
     client = get_vector_client()
