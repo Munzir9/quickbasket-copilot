@@ -47,6 +47,6 @@ Edited with the lead's permission.
 ## Behaviour notes
 - Pinecone is eventually consistent after upserts; real-index flows may need a short wait (tests do not).
 - `PineconeEmbeddings` can make a read-only network call when created, so tests never create it and missing-key checks happen before construction.
-- E5 embedding scores are generally higher, so `MIN_SCORE` is a starting value tuned by the E1 eval.
+- E5 embedding scores are generally higher, so `MIN_SCORE` is provisional (`0.8`, chosen from one off-topic "Do you have a shop in Lahore?" check where score was ~0.79). Tune it with E1 (target at least 17/20 hits) and the 10 handover cases in Feature 8; keep `.env.example`, the `get_min_score()` default in `copilot/config.py`, and the user's own `.env` consistent.
 - Installed `pinecone==8.1.2` uses `pc.list_indexes()` (not `pc.indexes.list()`); control-plane calls are kept in one small wrapper.
 - The assignment PDFs still show the old providers.

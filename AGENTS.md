@@ -59,6 +59,7 @@ Write rules about HOW to work. Do not write features here: features go in specs.
 <!-- Example: one branch per feature. Never commit to main. -->
 - Work on one branch and one pull request per feature; never commit directly to `main`.
 - Commit after each completed task, and never commit `.env`, `.venv/`, or `logs/`.
+- At the start of every session read `TODO-LATER.md`. Keep its open items in mind, never mark one as done without my OK, and before a feature PR is merged tell me which items are still open.
 
 ## 11. Safety and data
 <!-- Example: made-up data only. The key lives only in .env. Ask before installing a package. -->
