@@ -141,7 +141,7 @@ def get_embedding_dim() -> int:
 
 def get_min_score() -> float:
     """Return the minimum search score from settings."""
-    raw = _setting("MIN_SCORE", "0.6")
+    raw = _setting("MIN_SCORE", "0.8")
     try:
         value = float(raw)
     except ValueError as exc:
