@@ -246,8 +246,25 @@ def run_logs(log_path: str | None = None, last: int = 10) -> int:
     return 0
 
 
+def run_rebuild_index(folder: str = "data/help") -> int:
+    """Create the Pinecone index if needed, rebuild help index, and print counts."""
+    try:
+        from copilot.config import ensure_index_exists, get_vector_store
+        from copilot.knowledge import build_index
+
+        ensure_index_exists()
+        store = get_vector_store()
+        counts = build_index(store, folder=folder)
+        print(f"Pages: {counts['pages']}")
+        print(f"Chunks: {counts['chunks']}")
+        return 0
+    except Exception as exc:
+        print(f"Rebuild failed: {_short_error(exc)}", file=sys.stderr)
+        return 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    """Build the small two-command argument parser."""
+    """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="copilot.cli",
         description="QuickBasket support copilot for staff.",
@@ -262,6 +279,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="show the last N events (default: 10)",
     )
+    commands.add_parser("rebuild-index", help="rebuild the help center index")
+    commands.add_parser("rebuildindex", help="rebuild the help center index")
     return parser
 
 
@@ -274,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_chat()
     if args.command == "logs":
         return run_logs(last=args.last)
+    if args.command in {"rebuild-index", "rebuildindex"}:
+        return run_rebuild_index()
 
     parser.print_help()
     return 0

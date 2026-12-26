@@ -80,8 +80,8 @@ The backend runs on `http://localhost:8000`. Its test page is `http://localhost:
 |---|---|---|
 | `load_help_pages(folder="data/help")` | folder | One LangChain `Document` per `.md` file, metadata `file` (like `07-refund-policy.md`) and `title` (the `# ` heading) |
 | `split_pages(pages, max_chars=800)` | pages | Chunks (`Document`s), split at `## ` headings, then by size with a small overlap. Metadata: `file`, `title`, `heading`, `source` = `"Title › Heading"` |
-| `build_index(client, embeddings, collection="quickbasket_help", folder="data/help")` | | Deletes the collection if it exists, creates it with the embedding size, stores every chunk. Returns `{"pages": int, "chunks": int}` (Pinecone: exact parameters are fixed in the Feature 4 spec) |
-| `HelpSearch(client, embeddings, collection="quickbasket_help", min_score=0.6)` | | An object with `search(query)` (Pinecone: exact parameters are fixed in the Feature 4 spec) |
+| `build_index(store, folder="data/help", *, namespace=None)` | LangChain vector store object (`PineconeVectorStore` in real use, `memory_vector_store()` in tests), folder | Clears old chunks in that store/namespace (tolerates empty/nonexistent namespace), then stores every chunk with stable IDs. Returns `{"pages": int, "chunks": int}`. (Store-object interface per Feature 4 spec D1; Pinecone index creation/readiness is handled by `rebuild-index`/`rebuildindex` CLI, not by `build_index`.) |
+| `HelpSearch(store, min_score=0.6)` | LangChain vector store object, min_score | An object with `search(query)`. (Store-object interface per Feature 4 spec D1; same `similarity_search_with_score` path for Pinecone/memory stores.) |
 | `HelpSearch.search(query)` | text | `{"found": bool, "results": [{"text", "source", "file", "score"}], "error": str or None}`. At most 3 results, best first. `found` is False when the best score is below `min_score` (then `results` is empty). If the vector store fails: found False, a clear `error`, no crash |
 
 **`copilot/tickets.py`**

@@ -28,6 +28,11 @@ Edited with the lead's permission.
 ## RAG check output
 - `python -m copilot.config rag` prints the embedding length (`1024`) and `Pinecone OK` (it lists indexes and makes no index/create/change calls).
 
+## Knowledge base contract signatures (Feature 4, D1)
+- Real signatures used by code/tests (store-object interface, per approved spec D1): `build_index(store, folder="data/help", *, namespace=None)` and `HelpSearch(store, min_score=0.6)`.
+- `HelpSearch.search(query)` return shape is unchanged.
+- Reason: tests stay offline with `memory_vector_store()` and real use passes `PineconeVectorStore`; both share the same `similarity_search_with_score` path. Pinecone index creation/readiness is handled by the `rebuild-index`/`rebuildindex` CLI, not by `build_index`.
+
 ## .gitignore
 - `db/` is ignored. `qdrant_data/` is not used.
 
@@ -42,6 +47,6 @@ Edited with the lead's permission.
 ## Behaviour notes
 - Pinecone is eventually consistent after upserts; real-index flows may need a short wait (tests do not).
 - `PineconeEmbeddings` can make a read-only network call when created, so tests never create it and missing-key checks happen before construction.
-- E5 embedding scores are generally higher, so `MIN_SCORE` is a starting value tuned by the E1 eval.
+- E5 embedding scores are generally higher, so `MIN_SCORE` is provisional (`0.8`, chosen from one off-topic "Do you have a shop in Lahore?" check where score was ~0.79). Tune it with E1 (target at least 17/20 hits) and the 10 handover cases in Feature 8; keep `.env.example`, the `get_min_score()` default in `copilot/config.py`, and the user's own `.env` consistent.
 - Installed `pinecone==8.1.2` uses `pc.list_indexes()` (not `pc.indexes.list()`); control-plane calls are kept in one small wrapper.
 - The assignment PDFs still show the old providers.
