@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -151,9 +152,34 @@ def get_min_score() -> float:
     return value
 
 
+def is_vercel() -> bool:
+    """Return True when running on Vercel (read-only app filesystem)."""
+    return bool(_setting("VERCEL"))
+
+
+def writable_runtime_path(path: str | Path) -> str:
+    """Return a writable path: /tmp on Vercel, unchanged locally."""
+    text = str(path)
+    if not is_vercel():
+        return text
+    candidate = Path(text)
+    tmp_root = Path("/tmp")
+    in_tmp = text == "/tmp" or text.startswith("/tmp/") or (
+        candidate.is_absolute() and (candidate == tmp_root or tmp_root in candidate.parents)
+    )
+    if in_tmp:
+        return text
+    return str(tmp_root / "quickbasket" / candidate.name)
+
+
 def get_db_path() -> str:
-    """Return the SQLite database path from settings."""
-    return _setting("DB_PATH", "db/quickbasket.db")
+    """Return the SQLite database path from settings (/tmp on Vercel)."""
+    return writable_runtime_path(_setting("DB_PATH", "db/quickbasket.db"))
+
+
+def get_log_path() -> str:
+    """Return the JSON Lines log path from settings (/tmp on Vercel)."""
+    return writable_runtime_path(_setting("LOG_PATH", "logs/copilot.jsonl"))
 
 
 def get_frontend_origin() -> str:

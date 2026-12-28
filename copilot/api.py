@@ -14,7 +14,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from copilot.config import get_db_path, get_frontend_origin, get_max_messages_per_10_min
+from copilot.config import (
+    get_db_path,
+    get_frontend_origin,
+    get_log_path,
+    get_max_messages_per_10_min,
+)
 from copilot.customer_agent import (
     build_customer_agent,
     chat_once,
@@ -87,12 +92,15 @@ def create_app(
     desk: Any = None,
     search: Any = None,
     customers: dict[str, dict[str, Any]] | None = None,
-    log_path: str = "logs/copilot.jsonl",
+    log_path: str | None = None,
     frontend_origin: str | None = None,
     max_messages: int | None = None,
     clock: Callable[[], float] | None = None,
 ) -> Any:
     """Create the FastAPI app. Injected deps are used as-is; defaults come from settings."""
+    if log_path is None:
+        log_path = get_log_path()
+
     resolved_origin = _normalize_origin(frontend_origin)
     if resolved_origin is None:
         resolved_origin = _normalize_origin(get_frontend_origin())

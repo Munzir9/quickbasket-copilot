@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from copilot.config import writable_runtime_path
 from copilot.safety import mask_pii
 
 _TEXT_LIMIT = 500
@@ -28,6 +29,11 @@ def _mask_value(value: Any, *, limit: int | None = None) -> Any:
     return value
 
 
+def _resolve_path(path: str | Path) -> Path:
+    """Keep log files in /tmp on Vercel; leave local paths unchanged."""
+    return Path(writable_runtime_path(path))
+
+
 def log_event(path: str, event: str, level: str = "INFO", **fields: Any) -> dict[str, Any]:
     """Write one masked JSON log line and return the logged record."""
     text_limit = _BLOCKED_TEXT_LIMIT if event == "guardrail_blocked" else _TEXT_LIMIT
@@ -39,7 +45,7 @@ def log_event(path: str, event: str, level: str = "INFO", **fields: Any) -> dict
     for key, value in fields.items():
         record[key] = _mask_value(value, limit=text_limit if key == "text" else None)
 
-    log_path = Path(path)
+    log_path = _resolve_path(path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -59,7 +65,7 @@ def summarize_logs(path: str) -> dict[str, int]:
         "errors": 0,
     }
 
-    log_path = Path(path)
+    log_path = _resolve_path(path)
     if not log_path.exists():
         return summary
 

@@ -22,3 +22,6 @@ dev = [
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.vercel]
+entrypoint = "server:app"
