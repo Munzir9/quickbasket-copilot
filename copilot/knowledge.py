@@ -4,9 +4,52 @@ from __future__ import annotations
 
 from hashlib import sha1
 from pathlib import Path
+import re
 from typing import Any
 
 from langchain_core.documents import Document
+
+_ROMAN_URDU_TERMS: dict[str, str] = {
+    "doodh": "milk",
+    "dahi": "yogurt",
+    "anda": "eggs",
+    "anday": "eggs",
+    "sabzi": "vegetables",
+    "sabziyan": "vegetables",
+    "phal": "fruit",
+    "kharab": "spoiled expired",
+    "kharaab": "spoiled expired",
+    "baasi": "expired",
+    "toota": "damaged",
+    "tooti": "damaged",
+    "ghalat": "wrong",
+    "wapas": "refund return",
+    "waapas": "refund return",
+    "wapsi": "refund return",
+    "paise": "refund",
+    "paisay": "refund",
+    "taza": "fresh",
+    "taaza": "fresh",
+    "ketli": "kettle",
+}
+
+
+def _expand_roman_urdu_query(query: str) -> str | None:
+    """Return an English-expanded search query when Roman-Urdu domain terms appear."""
+    tokens = re.findall(r"[a-zA-Z]+", query.lower())
+    added: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        mapped = _ROMAN_URDU_TERMS.get(token)
+        if not mapped:
+            continue
+        for word in mapped.split():
+            if word not in seen:
+                seen.add(word)
+                added.append(word)
+    if not added:
+        return None
+    return " ".join(added)
 
 
 def _extract_title(text: str, fallback: str) -> str:
@@ -231,7 +274,10 @@ class HelpSearch:
     def search(self, query: str) -> dict[str, Any]:
         """Return top matching chunks or a clear not-found/error result."""
         try:
-            results = self.store.similarity_search_with_score(query, k=3)
+            results = list(self.store.similarity_search_with_score(query, k=3) or [])
+            expanded = _expand_roman_urdu_query(query)
+            if expanded:
+                results.extend(self.store.similarity_search_with_score(expanded, k=3) or [])
         except Exception as exc:
             message = str(exc).strip() or "Help center search failed."
             lowered = message.lower()
@@ -243,8 +289,8 @@ class HelpSearch:
                 message = "Help center is not available right now."
             return {"found": False, "results": [], "error": message}
 
-        normalized: list[dict[str, Any]] = []
-        for item in results or []:
+        by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for item in results:
             if not isinstance(item, (tuple, list)) or len(item) != 2:
                 continue
             doc, score = item
@@ -255,14 +301,19 @@ class HelpSearch:
             except Exception:
                 continue
             metadata = doc.metadata if isinstance(doc.metadata, dict) else {}
-            normalized.append(
-                {
+            file_name = str(metadata.get("file", ""))
+            source = str(metadata.get("source", ""))
+            key = (file_name, source, doc.page_content)
+            existing = by_key.get(key)
+            if existing is None or score_value > existing["score"]:
+                by_key[key] = {
                     "text": doc.page_content,
-                    "source": str(metadata.get("source", "")),
-                    "file": str(metadata.get("file", "")),
+                    "source": source,
+                    "file": file_name,
                     "score": score_value,
                 }
-            )
+
+        normalized = list(by_key.values())
 
         normalized.sort(key=lambda row: row["score"], reverse=True)
         top = normalized[:3]
