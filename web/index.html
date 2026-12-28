@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuickBasket Customer Assistant</title>
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-badge">QB</span>
+        <div>
+          <h1>QuickBasket</h1>
+          <p class="subtitle">Customer Assistant</p>
+        </div>
+      </div>
+      <div id="session-controls" class="header-actions hidden">
+        <span id="customer-name" class="customer-pill"></span>
+        <button id="my-tickets-btn" type="button" class="btn btn-secondary">My tickets</button>
+        <button id="new-chat-btn" type="button" class="btn btn-secondary">New chat</button>
+        <button id="logout-btn" type="button" class="btn btn-ghost">Log out</button>
+      </div>
+    </header>
+
+    <section id="login-view" class="card login-card" aria-label="Customer login">
+      <h2>Sign in to QuickBasket</h2>
+      <p class="muted">Enter your customer ID and the last 4 digits of your phone number.</p>
+      <form id="login-form" class="stack" novalidate>
+        <label class="field">
+          <span>Customer ID</span>
+          <input id="customer-id-input" type="text" placeholder="C-101" autocomplete="username" required />
+        </label>
+        <label class="field">
+          <span>Last 4 phone digits</span>
+          <input id="last4-input" type="password" inputmode="numeric" maxlength="4" placeholder="4567" autocomplete="current-password" required />
+        </label>
+        <p id="login-error" class="alert alert-error hidden" role="alert"></p>
+        <button id="login-btn" type="submit" class="btn btn-primary">Log in</button>
+      </form>
+    </section>
+
+    <section id="chat-view" class="chat-layout hidden" aria-label="Customer chat">
+      <div id="chat-error" class="alert alert-error hidden" role="alert"></div>
+
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="empty-chat">Ask about your orders, delivery, refunds, or help center policies.</div>
+      </div>
+
+      <div id="typing-indicator" class="typing hidden">typing…</div>
+
+      <form id="chat-form" class="composer">
+        <button id="talk-person-btn" type="button" class="btn btn-outline">Talk to a person</button>
+        <div class="composer-row">
+          <input id="message-input" type="text" placeholder="Type your message..." autocomplete="off" />
+          <button id="send-btn" type="submit" class="btn btn-primary">Send</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="tickets-view" class="card tickets-panel hidden" aria-label="My tickets">
+      <div class="panel-header">
+        <h2>My tickets</h2>
+        <div class="panel-actions">
+          <button id="refresh-tickets-btn" type="button" class="btn btn-secondary">Refresh</button>
+          <button id="back-to-chat-btn" type="button" class="btn btn-primary">Back to chat</button>
+        </div>
+      </div>
+      <p id="tickets-error" class="alert alert-error hidden" role="alert"></p>
+      <div id="tickets-list" class="tickets-list"></div>
+    </section>
+  </div>
+
+  <script src="/web/app.js"></script>
+</body>
+</html>
