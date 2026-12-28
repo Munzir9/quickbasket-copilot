@@ -21,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from copilot.agent import (
     GuardrailState,
     PoliteModelCallLimitMiddleware,
+    PoliteToolCallLimitMiddleware,
     R5PIIMiddleware,
     _BLOCKED_REPLY,
     _CANARY,
@@ -704,6 +705,11 @@ def build_customer_agent(
             apply_to_tool_results=True,
         ),
         PoliteModelCallLimitMiddleware(run_limit=8, exit_behavior="end"),
+        PoliteToolCallLimitMiddleware(
+            tool_name="request_refund",
+            thread_limit=2,
+            exit_behavior="end",
+        ),
     ]
 
     return create_agent(
