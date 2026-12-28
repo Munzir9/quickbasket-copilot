@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import secrets
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from copilot.config import get_db_path, get_frontend_origin
@@ -242,5 +245,13 @@ def create_app(
     @app.get("/api/tickets")
     def tickets(customer_id: str = Depends(require_customer)) -> dict[str, Any]:
         return {"tickets": resolved_desk.for_customer(customer_id)}
+
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    if web_dir.is_dir():
+        app.mount("/web", StaticFiles(directory=str(web_dir)), name="web")
+
+        @app.get("/")
+        def web_index() -> FileResponse:
+            return FileResponse(web_dir / "index.html")
 
     return app
