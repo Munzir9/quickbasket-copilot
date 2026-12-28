@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import secrets
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from copilot.config import get_db_path, get_frontend_origin
+from copilot.config import get_db_path, get_frontend_origin, get_max_messages_per_10_min
 from copilot.customer_agent import (
     build_customer_agent,
     chat_once,
@@ -35,6 +37,13 @@ _CHAT_ERROR_REPLY = (
     "Sorry, something went wrong while answering that. "
     "Please try again or contact " + _SUPPORT_CONTACT
 )
+_CHAT_RATE_LIMIT_ERROR = (
+    "You have sent too many messages. Please wait a few minutes before sending another."
+)
+_LOGIN_LOCK_ERROR = (
+    "Too many wrong login attempts. Please wait 10 minutes and try again."
+)
+_WINDOW_SECONDS = 600.0
 
 
 class LoginRequest(BaseModel):
@@ -81,11 +90,17 @@ def create_app(
     log_path: str = "logs/copilot.jsonl",
     frontend_origin: str | None = None,
     max_messages: int | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> Any:
     """Create the FastAPI app. Injected deps are used as-is; defaults come from settings."""
     resolved_origin = _normalize_origin(frontend_origin)
     if resolved_origin is None:
         resolved_origin = _normalize_origin(get_frontend_origin())
+
+    resolved_max_messages = (
+        max_messages if max_messages is not None else get_max_messages_per_10_min()
+    )
+    resolved_clock = clock if clock is not None else time.monotonic
 
     resolved_customers = customers if customers is not None else load_customers()
     resolved_store = store if store is not None else Store()
@@ -127,6 +142,9 @@ def create_app(
         )
 
     sessions: dict[str, str] = {}
+    chat_windows: dict[str, list[float]] = {}
+    login_failures: dict[str, list[float]] = {}
+    login_locks: dict[str, float] = {}
 
     def require_customer(authorization: str | None = Header(default=None)) -> str:
         token = _bearer_token(authorization)
@@ -142,6 +160,20 @@ def create_app(
     def login(body: LoginRequest) -> dict[str, str]:
         customer_id = str(body.customer_id)
         last4 = str(body.last4)
+        now = resolved_clock()
+
+        unlock_at = login_locks.get(customer_id)
+        if unlock_at is not None:
+            if now < unlock_at:
+                log_event(
+                    log_path,
+                    "rate_limited",
+                    level="WARNING",
+                    customer_id=customer_id,
+                )
+                raise HTTPException(status_code=429, detail=_LOGIN_LOCK_ERROR)
+            login_locks.pop(customer_id, None)
+
         if not check_login(resolved_customers, customer_id, last4):
             log_event(
                 log_path,
@@ -150,8 +182,25 @@ def create_app(
                 customer_id=customer_id,
                 ok=False,
             )
+            failures = [
+                ts for ts in login_failures.get(customer_id, []) if now - ts < _WINDOW_SECONDS
+            ]
+            failures.append(now)
+            if len(failures) >= 5:
+                login_failures.pop(customer_id, None)
+                login_locks[customer_id] = now + _WINDOW_SECONDS
+                log_event(
+                    log_path,
+                    "rate_limited",
+                    level="WARNING",
+                    customer_id=customer_id,
+                )
+                raise HTTPException(status_code=429, detail=_LOGIN_LOCK_ERROR)
+            login_failures[customer_id] = failures
             raise HTTPException(status_code=401, detail=_LOGIN_ERROR)
 
+        login_failures.pop(customer_id, None)
+        login_locks.pop(customer_id, None)
         token = secrets.token_urlsafe(32)
         sessions[token] = customer_id
         customer = resolved_customers[customer_id]
@@ -177,6 +226,21 @@ def create_app(
 
     @app.post("/api/chat")
     def chat(body: ChatRequest, customer_id: str = Depends(require_customer)) -> dict[str, Any]:
+        now = resolved_clock()
+        recent = [ts for ts in chat_windows.get(customer_id, []) if now - ts < _WINDOW_SECONDS]
+        if len(recent) >= resolved_max_messages:
+            chat_windows[customer_id] = recent
+            log_event(
+                log_path,
+                "rate_limited",
+                level="WARNING",
+                customer_id=customer_id,
+                thread_id=f"{customer_id}:{body.chat_id}",
+            )
+            raise HTTPException(status_code=429, detail=_CHAT_RATE_LIMIT_ERROR)
+        recent.append(now)
+        chat_windows[customer_id] = recent
+
         reason = detect_handover(body.message)
         if reason is not None:
             try:
