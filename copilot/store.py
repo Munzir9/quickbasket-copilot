@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -72,9 +73,14 @@ def _mask_phone(phone: str) -> str:
 
 
 class Store:
-    """In-memory store backed by data/ JSON files."""
+    """Store backed by data/ JSON files, optionally persisted in SQLite."""
 
-    def __init__(self, data_dir: str = "data", today: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: str = "data",
+        today: str | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
         base = Path(data_dir)
         orders_raw: list[dict[str, Any]] = json.loads(
             (base / "orders.json").read_text(encoding="utf-8")
@@ -93,6 +99,90 @@ class Store:
         }
         self._tickets: list[dict[str, Any]] = []
         self._refunds: list[dict[str, Any]] = []
+        self._conn: sqlite3.Connection | None = None
+
+        if db_path is not None:
+            path = Path(db_path)
+            if str(path) != ":memory:":
+                path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(path), check_same_thread=False)
+            self._init_db()
+            self._load_db()
+
+    def _init_db(self) -> None:
+        """Create the Phase 1 store tables when SQLite persistence is enabled."""
+        assert self._conn is not None
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS refunds (
+                row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                refund_id TEXT NOT NULL UNIQUE,
+                order_id TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                UNIQUE (order_id, sku)
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS phase1_tickets (
+                row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticket_id TEXT NOT NULL UNIQUE,
+                summary TEXT NOT NULL,
+                category TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                order_id TEXT
+            )
+            """
+        )
+        self._conn.commit()
+
+    def _load_db(self) -> None:
+        """Load persisted refunds and Phase 1 tickets on construction."""
+        assert self._conn is not None
+        for row in self._conn.execute(
+            "SELECT refund_id, order_id, sku, reason, amount FROM refunds ORDER BY row_id"
+        ):
+            self._refunds.append(
+                {
+                    "refund_id": row[0],
+                    "order_id": row[1],
+                    "sku": row[2],
+                    "reason": row[3],
+                    "amount": row[4],
+                }
+            )
+        for row in self._conn.execute(
+            "SELECT ticket_id, summary, category, priority, order_id FROM phase1_tickets ORDER BY row_id"
+        ):
+            self._tickets.append(
+                {
+                    "ticket_id": row[0],
+                    "summary": row[1],
+                    "category": row[2],
+                    "priority": row[3],
+                    "order_id": row[4],
+                }
+            )
+
+    def _next_id(self, table: str, column: str, prefix: str) -> str:
+        """Return the next sequential RF-XXXX / T-XXXX number."""
+        assert self._conn is not None
+        row = self._conn.execute(f"SELECT MAX({column}) FROM {table}").fetchone()
+        highest = row[0] if row is not None else None
+        number = 1
+        if isinstance(highest, str) and highest.startswith(prefix + "-"):
+            try:
+                number = int(highest[len(prefix) + 1 :]) + 1
+            except ValueError:
+                number = 1
+        elif table == "refunds" and self._refunds:
+            number = len(self._refunds) + 1
+        elif table == "phase1_tickets" and self._tickets:
+            number = len(self._tickets) + 1
+        return f"{prefix}-{number:04d}"
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         """Look up an order by ID."""
@@ -305,17 +395,25 @@ class Store:
         if not result["eligible"] or norm_order_id is None or canonical_sku is None or norm_reason is None:
             return {"ok": False, "error": result["message"]}
 
-        refund_id = f"RF-{len(self._refunds) + 1:04d}"
+        refund_id = self._next_id("refunds", "refund_id", "RF") if self._conn is not None else f"RF-{len(self._refunds) + 1:04d}"
         amount = result["amount"]
-        self._refunds.append(
-            {
-                "refund_id": refund_id,
-                "order_id": norm_order_id,
-                "sku": canonical_sku,
-                "reason": norm_reason,
-                "amount": amount,
-            }
-        )
+        record = {
+            "refund_id": refund_id,
+            "order_id": norm_order_id,
+            "sku": canonical_sku,
+            "reason": norm_reason,
+            "amount": amount,
+        }
+        if self._conn is not None:
+            try:
+                self._conn.execute(
+                    "INSERT INTO refunds (refund_id, order_id, sku, reason, amount) VALUES (?, ?, ?, ?, ?)",
+                    (refund_id, norm_order_id, canonical_sku, norm_reason, amount),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                return {"ok": False, "error": f"Item {canonical_sku} in order {norm_order_id} was already refunded."}
+        self._refunds.append(record)
         return {"ok": True, "refund_id": refund_id, "amount": amount}
 
     def create_ticket(
@@ -356,16 +454,21 @@ class Store:
                     "error": f"Order '{order_id}' was not found.",
                 }
 
-        ticket_id = f"T-{len(self._tickets) + 1:04d}"
-        self._tickets.append(
-            {
-                "ticket_id": ticket_id,
-                "summary": clean_summary,
-                "category": clean_category,
-                "priority": clean_priority,
-                "order_id": normalized_order_id,
-            }
-        )
+        ticket_id = self._next_id("phase1_tickets", "ticket_id", "T") if self._conn is not None else f"T-{len(self._tickets) + 1:04d}"
+        record = {
+            "ticket_id": ticket_id,
+            "summary": clean_summary,
+            "category": clean_category,
+            "priority": clean_priority,
+            "order_id": normalized_order_id,
+        }
+        if self._conn is not None:
+            self._conn.execute(
+                "INSERT INTO phase1_tickets (ticket_id, summary, category, priority, order_id) VALUES (?, ?, ?, ?, ?)",
+                (ticket_id, clean_summary, clean_category, clean_priority, normalized_order_id),
+            )
+            self._conn.commit()
+        self._tickets.append(record)
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:

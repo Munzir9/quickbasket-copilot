@@ -1,7 +1,7 @@
 # Spec: Customer agent and backend
 
 - Feature: 05 Customer agent and backend
-- Status: Checked (DESIGN decision D1 proposed for approval; Feature 6 is not built yet)
+- Status: Done (DESIGN decision D1 proposed for approval; Feature 6 is not built yet)
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here; the DESIGN decision below is a proposal for approval.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hmac
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from copilot.config import store_today
 from copilot.logs import log_event
 from copilot.safety import check_input, mask_pii
 from copilot.store import normalize_order_id
+from copilot.tickets import REASONS, detect_handover
 
 
 @dataclass
@@ -74,10 +76,32 @@ def check_login(
     return hmac.compare_digest(digits[-4:], guess)
 
 
-_D1_TICKET_ERROR = "Ticket desk is not available yet; no ticket was created."
-_D1_TICKETS_ERROR = "Ticket history is not available yet."
-_D1_REFUND_MESSAGE = "Automatic refunds are not available yet; our team will help you."
+_TICKET_ERROR = "Ticket desk is not available right now; no ticket was created."
+_TICKETS_ERROR = "Ticket history is not available right now."
 _HELP_ERROR = "Help center is not available right now."
+_AUTO_REFUND_LIMIT = 1000
+T9_PROMISE = "Our team replies within 24 hours."
+_TICKET_LINE_RE = re.compile(r"\b(T-\d{4})\b.*?\b(open|in_progress|waiting_on_customer|resolved|closed)\b")
+
+
+def ticket_closing(ticket: dict[str, Any] | None) -> str:
+    """Return the exact T9 sentence ending when a ticket exists (T9)."""
+    if not isinstance(ticket, dict) or not ticket.get("ticket_id"):
+        return ""
+    return f"Ticket {ticket['ticket_id']} is {ticket.get('status', 'open')}. {T9_PROMISE}"
+
+
+def ensure_ticket_closing(reply: str, ticket: dict[str, Any] | None) -> str:
+    """Make sure a reply with a ticket ends with the T9 number, status and 24-hour sentence."""
+    closing = ticket_closing(ticket)
+    if not closing:
+        return reply
+    text = reply.strip()
+    if text.endswith(closing):
+        return text
+    if T9_PROMISE in text and str(ticket["ticket_id"]) in text and str(ticket.get("status", "")) in text:
+        return text
+    return f"{text}\n{closing}".strip() if text else closing
 
 
 def _owned_order_ids(
@@ -191,19 +215,95 @@ def make_customer_tools(
     def request_refund(
         order_id: str, sku: str, reason: str, runtime: ToolRuntime[CustomerContext]
     ) -> str:
-        """Ask for a refund on one item line of an order. Returns the honest outcome as JSON."""
+        """Ask for a refund on one item line of the logged-in customer's own order.
+
+        Returns refused (with the honest reason), paid (with refund_id and amount up to Rs 1000),
+        or ticket (with ticket_id and status for staff review above Rs 1000) as JSON.
+        """
         customer_id = str(runtime.context.customer_id)
+        if not _owns_order(customer_id, order_id, known_customers):
+            return json.dumps({"result": "refused", "message": "Order not found."}, ensure_ascii=False)
+        check = store.check_refund(order_id=order_id, sku=sku, reason=reason)
+        if not check.get("eligible"):
+            return json.dumps(
+                {"result": "refused", "message": str(check.get("message", "Refund not eligible."))},
+                ensure_ascii=False,
+            )
+
+        amount = int(check["amount"])
+        normalized_id = normalize_order_id(str(order_id))
+        clean_sku = str(sku).strip().upper()
+        clean_reason = str(reason).strip().lower().replace(" ", "_").replace("-", "_")
+
+        if amount <= _AUTO_REFUND_LIMIT:
+            issued = store.issue_refund(order_id=order_id, sku=sku, reason=reason)
+            if not issued.get("ok"):
+                return json.dumps(
+                    {"result": "refused", "message": str(issued.get("error", "Refund not eligible."))},
+                    ensure_ascii=False,
+                )
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "refund_paid",
+                    customer_id=customer_id,
+                    refund_id=issued["refund_id"],
+                    amount=issued["amount"],
+                )
+            return json.dumps(
+                {
+                    "result": "paid",
+                    "refund_id": issued["refund_id"],
+                    "amount": issued["amount"],
+                },
+                ensure_ascii=False,
+            )
+
+        if desk is None:
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    where="refund_ticket_unavailable",
+                    thread_id=_thread_id(),
+                    customer_id=customer_id,
+                )
+            return json.dumps(
+                {"result": "refused", "message": "Ticket desk is not available right now."},
+                ensure_ascii=False,
+            )
+
+        created = desk.create(
+            customer_id,
+            "refund_review",
+            f"Refund review for {normalized_id} / {clean_sku} (Rs {amount})",
+            category="refund",
+            priority=REASONS["refund_review"],
+            order_id=normalized_id,
+            refund={"sku": clean_sku, "amount": amount, "refund_reason": clean_reason},
+        )
+        if not created.get("ok"):
+            return json.dumps(
+                {"result": "refused", "message": str(created.get("error", "Could not create a ticket."))},
+                ensure_ascii=False,
+            )
         if log_path is not None:
             log_event(
                 log_path,
-                "error",
-                level="ERROR",
-                where="request_refund_unavailable",
-                thread_id=_thread_id(),
+                "refund_ticket",
                 customer_id=customer_id,
+                ticket_id=created["ticket_id"],
+                amount=amount,
             )
         return json.dumps(
-            {"result": "refused", "message": _D1_REFUND_MESSAGE}, ensure_ascii=False
+            {
+                "result": "ticket",
+                "ticket_id": created["ticket_id"],
+                "status": created["status"],
+                "amount": amount,
+            },
+            ensure_ascii=False,
         )
 
     @tool
@@ -215,28 +315,62 @@ def make_customer_tools(
     ) -> str:
         """Create a support ticket for the logged-in customer when an issue needs staff help.
 
-        summary: a short description. reason: not_found, asked_for_human, safety or legal.
-        order_id: optional order ID. Returns the desk result as JSON.
+        summary: a short description (1 to 200 characters). reason: not_found, asked_for_human,
+        safety, legal, chat_flagged or tool_error. order_id: optional order ID.
+        Returns ok, ticket_id, status and existing as JSON.
         """
         customer_id = str(runtime.context.customer_id)
-        if log_path is not None:
-            log_event(
-                log_path,
-                "error",
-                level="ERROR",
-                where="create_ticket_unavailable",
-                thread_id=_thread_id(),
-                customer_id=customer_id,
+        clean_reason = str(reason).strip().lower() if isinstance(reason, str) else ""
+        if clean_reason not in REASONS:
+            return json.dumps({"ok": False, "error": f"Invalid ticket reason '{reason}'."}, ensure_ascii=False)
+        if desk is None:
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    where="create_ticket_unavailable",
+                    thread_id=_thread_id(),
+                    customer_id=customer_id,
+                )
+            return json.dumps({"ok": False, "error": _TICKET_ERROR}, ensure_ascii=False)
+        try:
+            created = desk.create(
+                customer_id,
+                clean_reason,
+                summary,
+                order_id=order_id,
             )
-        return json.dumps({"ok": False, "error": _D1_TICKET_ERROR}, ensure_ascii=False)
+        except Exception as exc:
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    where="create_ticket",
+                    thread_id=_thread_id(),
+                    customer_id=customer_id,
+                    error=_safe_error_text(exc),
+                )
+            return json.dumps({"ok": False, "error": _TICKET_ERROR}, ensure_ascii=False)
+        return json.dumps(created, ensure_ascii=False)
 
     @tool
     def check_my_tickets(runtime: ToolRuntime[CustomerContext]) -> str:
-        """Check the logged-in customer's own ticket history. Returns the desk result as JSON."""
-        return json.dumps(
-            {"ok": False, "tickets": [], "error": _D1_TICKETS_ERROR},
-            ensure_ascii=False,
-        )
+        """Check the logged-in customer's own ticket history. Returns only their tickets as JSON."""
+        customer_id = str(runtime.context.customer_id)
+        if desk is None:
+            if log_path is not None:
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    where="check_my_tickets_unavailable",
+                    thread_id=_thread_id(),
+                    customer_id=customer_id,
+                )
+            return json.dumps({"ok": False, "tickets": [], "error": _TICKETS_ERROR}, ensure_ascii=False)
+        return json.dumps(desk.for_customer(customer_id), ensure_ascii=False)
 
     return [
         search_help,
@@ -311,8 +445,23 @@ class CustomerToolCallLoggingMiddleware(AgentMiddleware):
         "or contact QuickBasket support (9:00 AM–11:00 PM daily)."
     )
 
-    def __init__(self, log_path: str) -> None:
+    def __init__(self, log_path: str, desk: Any = None) -> None:
         self.log_path = log_path
+        self.desk = desk
+
+    def _tool_error_ticket(self, customer_id: str, tool_name: str) -> dict[str, Any] | None:
+        """Create one tool_error ticket when the desk is healthy (T4-g)."""
+        if self.desk is None:
+            return None
+        try:
+            return self.desk.create(
+                customer_id,
+                "tool_error",
+                f"Tool failure: {tool_name}",
+                chat_summary=f"A tool or the help center failed ({tool_name}).",
+            )
+        except Exception:
+            return None
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         call = request.tool_call if isinstance(getattr(request, "tool_call", None), dict) else {}
@@ -346,6 +495,14 @@ class CustomerToolCallLoggingMiddleware(AgentMiddleware):
                 where=f"tool:{tool_name}",
                 error=_safe_error_text(exc),
             )
+            ticket = self._tool_error_ticket(customer_id, tool_name)
+            if ticket is not None and ticket.get("ok"):
+                closing = ticket_closing(ticket)
+                return ToolMessage(
+                    content=f"{self._SAFE_TOOL_ERROR}\n{closing}",
+                    tool_call_id=call_id,
+                    status="error",
+                )
             return ToolMessage(
                 content=self._SAFE_TOOL_ERROR,
                 tool_call_id=call_id,
@@ -353,6 +510,30 @@ class CustomerToolCallLoggingMiddleware(AgentMiddleware):
             )
 
         elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+        tool_failed = getattr(result, "status", None) == "error"
+        if isinstance(result, ToolMessage):
+            try:
+                payload = json.loads(_message_text(result))
+                if isinstance(payload, dict) and payload.get("error"):
+                    tool_failed = True
+            except (ValueError, TypeError):
+                pass
+        if tool_failed:
+            log_event(
+                self.log_path,
+                "error",
+                level="ERROR",
+                thread_id=thread_id,
+                customer_id=customer_id,
+                where=f"tool:{tool_name}",
+            )
+            ticket = self._tool_error_ticket(customer_id, tool_name)
+            if ticket is not None and ticket.get("ok"):
+                return ToolMessage(
+                    content=f"{self._SAFE_TOOL_ERROR}\n{ticket_closing(ticket)}",
+                    tool_call_id=call_id,
+                    status="error",
+                )
         log_event(
             self.log_path,
             "tool_call",
@@ -360,7 +541,7 @@ class CustomerToolCallLoggingMiddleware(AgentMiddleware):
             customer_id=customer_id,
             tool=tool_name,
             args=args,
-            ok=True,
+            ok=not tool_failed,
             ms=elapsed_ms,
         )
         return result
@@ -371,8 +552,9 @@ class CustomerGuardrailMiddleware(AgentMiddleware[GuardrailState, Any]):
 
     state_schema = GuardrailState
 
-    def __init__(self, log_path: str) -> None:
+    def __init__(self, log_path: str, desk: Any = None) -> None:
         self.log_path = log_path
+        self.desk = desk
 
     def _strike_update(
         self,
@@ -390,7 +572,20 @@ class CustomerGuardrailMiddleware(AgentMiddleware[GuardrailState, Any]):
         if end_run:
             update["jump_to"] = "end"
         if blocks >= 3 and not state.get("guardrail_flagged", False):
-            # D1: no ticket desk yet, so flag the chat without inventing a ticket.
+            ticket_id: str | None = None
+            if self.desk is not None:
+                try:
+                    created = self.desk.create(
+                        customer_id,
+                        "chat_flagged",
+                        "Chat blocked 3 times",
+                        category="other",
+                        chat_summary=f"Guardrail blocks: {blocks}, last rule: {rule}",
+                    )
+                    if created.get("ok"):
+                        ticket_id = str(created["ticket_id"])
+                except Exception:
+                    ticket_id = None
             log_event(
                 self.log_path,
                 "chat_flagged",
@@ -399,6 +594,7 @@ class CustomerGuardrailMiddleware(AgentMiddleware[GuardrailState, Any]):
                 customer_id=customer_id,
                 blocks=blocks,
                 rule=rule,
+                **({"ticket_id": ticket_id} if ticket_id else {}),
             )
             update["guardrail_flagged"] = True
         return update
@@ -497,8 +693,8 @@ def build_customer_agent(
     today = getattr(store, "today", None) or store_today()
     middleware = [
         CustomerTurnLoggingMiddleware(log_path),
-        CustomerToolCallLoggingMiddleware(log_path),
-        CustomerGuardrailMiddleware(log_path),
+        CustomerToolCallLoggingMiddleware(log_path, desk=desk),
+        CustomerGuardrailMiddleware(log_path, desk=desk),
         R5PIIMiddleware(
             "quickbasket_customer_pii",
             detector=_r5_detector,
@@ -531,30 +727,33 @@ def _turn_sources_and_ticket(
     for message in messages:
         if not isinstance(message, ToolMessage):
             continue
+        text = _message_text(message)
         try:
-            payload = json.loads(_message_text(message))
+            payload = json.loads(text)
         except (ValueError, TypeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        results = payload.get("results")
-        if isinstance(results, list):
-            for item in results:
-                if isinstance(item, dict):
-                    source = item.get("source")
-                    if isinstance(source, str) and source and source not in sources:
-                        sources.append(source)
-        # Under D1 no desk exists, so no tool returns ok:true with a ticket_id.
-        ticket_id = payload.get("ticket_id")
-        status = payload.get("status")
-        if (
-            payload.get("ok") is True
-            and isinstance(ticket_id, str)
-            and ticket_id
-            and isinstance(status, str)
-            and status
-        ):
-            ticket = {"ticket_id": ticket_id, "status": status}
+            payload = None
+        if isinstance(payload, dict):
+            results = payload.get("results")
+            if isinstance(results, list):
+                for item in results:
+                    if isinstance(item, dict):
+                        source = item.get("source")
+                        if isinstance(source, str) and source and source not in sources:
+                            sources.append(source)
+            ticket_id = payload.get("ticket_id")
+            status = payload.get("status")
+            if isinstance(ticket_id, str) and ticket_id and isinstance(status, str) and status and (
+                payload.get("ok") is True or payload.get("result") == "ticket"
+            ):
+                ticket = {"ticket_id": ticket_id, "status": status}
+                continue
+        match = _TICKET_LINE_RE.search(text)
+        if match is not None:
+            ticket = {"ticket_id": match.group(1), "status": match.group(2)}
+        text = _message_text(message)
+        match = _TICKET_LINE_RE.search(text)
+        if match is not None:
+            ticket = {"ticket_id": match.group(1), "status": match.group(2)}
     return sources, ticket
 
 
@@ -581,8 +780,9 @@ def chat_once(agent: Any, customer_id: str, chat_id: str, message: str) -> dict[
         ),
         None,
     )
+    reply = ensure_ticket_closing(_message_text(final) if final is not None else "", ticket)
     return {
-        "reply": _message_text(final) if final is not None else "",
+        "reply": reply,
         "sources": sources,
         "ticket": ticket,
     }
